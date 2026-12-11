@@ -246,7 +246,11 @@ function refresh() {
     const o = G.ownerOf(S, f.owner);
     const icons = (f.capital ? ICON.crown : '') + (f.shieldUntil > S.day ? ICON.shield : '') + (f.challenge ? ICON.swords : '') + (f.owner !== 'you' && G.truceBetween(S, 'you', f.owner) ? ICON.dove : '');
     const cls = [f.owner === 'you' ? 'mine' : '', G.canChallenge(S, 'you', f.id).ok ? 'target' : '', selected === f.id ? 'sel' : ''].join(' ');
-    W.setLabel(f.id, `<i style="background:${esc(o.color)}"></i>${esc(f.name)}${icons}`, cls);
+    // Your own forts carry your profile tag (emblem, colour and name) instead of the fort name.
+    const tag = f.owner === 'you'
+      ? `${emb('you', p.color, p.emblem)}<b>${esc(p.name)}</b><span class="sr">, ${esc(f.name)}</span>`
+      : `<i style="background:${esc(o.color)}"></i>${esc(f.name)}`;
+    W.setLabel(f.id, tag + icons, cls);
   }
   W.updateMap(S);
   renderInspector(); renderDock(); save();
