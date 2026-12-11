@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>New Chess Order</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Aref+Ruqaa:wght@400;700&family=Alegreya+Sans:ital,wght@0,400;0,500;0,700;1,400&family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<style>
+/* VOICE: a night war-table — lamplit, heraldic, calm until a banner is raised.
+   IDEA: the realm as a carved diorama on a commander's table; chess boards are the battlefields.
+   PICTURE: the full-bleed 3D map and the themed 3D board are the game; panels sit on it like ledgers.
+   COLOUR and TYPE: juniper-black panels, parchment ink, brass for gold and rank, banner red only for attacks; Aref Ruqaa titles, Alegreya Sans text.
+   LAYOUT: thin top ledger, right-hand inspector, bottom dock; collapses to bottom sheets under 760px. */
+:root{color-scheme:dark;--bg:#0f1c19;--panel:rgba(15,30,26,.9);--panel2:rgba(25,45,39,.92);--ink:#f2ecdd;--mute:#a7b4ac;--line:rgba(242,236,221,.14);--brass:#d6ae55;--red:#d8452f;--green:#5fbf7f;--sky:#8fd6ff;--r:14px}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:16px/1.5 "Alegreya Sans",system-ui,sans-serif}
+h1,h2,h3{font-family:"Aref Ruqaa",Georgia,serif;font-weight:700;line-height:1.08;margin:0;text-wrap:balance}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--brass);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body class="mode-loading">
+
+<style>
+#world{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+.flabel{position:absolute;left:0;top:0;pointer-events:auto;display:flex;align-items:center;gap:6px;padding:3px 9px 3px 6px;border-radius:999px;border:1px solid var(--line);background:rgba(12,24,21,.78);font-size:13px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background .15s}
+.flabel i{width:10px;height:10px;border-radius:50%;flex:none;box-shadow:0 0 0 1.5px rgba(255,255,255,.5)}
+.flabel svg{width:13px;height:13px;flex:none}
+.flabel.mine{border-color:var(--brass);background:rgba(44,36,15,.88)}
+.flabel.target{border-color:rgba(216,69,47,.8)}
+.flabel.sel{background:var(--brass);color:#1b1608}
+.mode-battle .flabel,.mode-loading .flabel{display:none}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);cursor:pointer;font-weight:500;transition:transform .12s,background .15s}
+.btn:hover{background:#2c4a41}.btn:active{transform:translateY(1px)}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.btn.gold{background:var(--brass);border-color:transparent;color:#1d1707;font-weight:700}.btn.gold:hover{background:#e6c06a}
+.btn.red{background:var(--red);border-color:transparent;color:#fff;font-weight:700}.btn.red:hover{background:#e8573f}
+.btn.ghost{background:transparent}
+.btn.sm{min-height:36px;padding:0 12px;font-size:14px}
+.btn svg{width:18px;height:18px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;background:rgba(242,236,221,.08);font-size:14px;white-space:nowrap}
+.chip svg{width:14px;height:14px}
+.mute{color:var(--mute)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:0 18px 40px rgba(0,0,0,.35)}
+/* Emblems sit on a small heraldic shield in the player's banner colour */
+.emb{display:inline-grid;place-items:center;width:40px;height:44px;flex:none;border-radius:9px 9px 50% 50% / 9px 9px 42% 42%;background-image:linear-gradient(160deg,rgba(255,255,255,.3),rgba(255,255,255,0) 45%,rgba(0,0,0,.22));box-shadow:inset 0 0 0 2px rgba(255,255,255,.22),inset 0 0 0 3.5px rgba(0,0,0,.18)}
+.emb svg{width:26px;height:26px;fill:currentColor;margin-top:-4px;filter:drop-shadow(0 1px 1px rgba(0,0,0,.35))}
+.pick svg{width:28px;height:28px}
+</style>
+
+<canvas id="world" aria-label="3D world map"></canvas>
+<div id="labels"></div>
+
+<style>
+#loading{position:fixed;inset:0;display:grid;place-items:center;text-align:center;padding:24px;background:radial-gradient(circle at 50% 40%,#1c3730,#0b1512 70%);z-index:50}
+#loading h1{font-size:clamp(40px,8vw,72px);color:var(--brass)}
+#loading p{color:var(--mute);margin:10px 0 0}
+.bar{width:min(320px,70vw);height:4px;border-radius:4px;background:rgba(255,255,255,.1);margin:22px auto 0;overflow:hidden}
+.bar i{display:block;height:100%;width:30%;background:var(--brass);animation:load 1.2s ease-in-out infinite}
+@keyframes load{0%{transform:translateX(-100%)}100%{transform:translateX(340%)}}
+body:not(.mode-loading) #loading{display:none}
+</style>
+<div id="loading" role="status">
+  <div><h1>New Chess Order</h1><p id="loadmsg">Carving the realm…</p><div class="bar"><i></i></div></div>
+</div>
+
+<style>
+#topbar{position:fixed;top:10px;left:10px;right:10px;display:flex;align-items:center;gap:10px;padding:6px 8px 6px 14px;z-index:10}
+#topbar .brand{font-family:"Aref Ruqaa",serif;font-size:22px;color:var(--brass);white-space:nowrap;margin-right:4px}
+#topbar .stats{display:flex;gap:6px;flex-wrap:wrap;flex:1}
+#topbar .acts{display:flex;gap:6px}
+#topbar .acts .btn{min-height:40px;padding:0 12px}
+.badge{min-width:18px;height:18px;border-radius:9px;background:var(--red);color:#fff;font-size:12px;display:inline-grid;place-items:center;padding:0 5px}
+.mode-intro #topbar,.mode-battle #topbar,.mode-loading #topbar{display:none}
+@media(max-width:760px){#topbar .brand{display:none}#topbar .acts .lbl{display:none}#topbar{padding-left:8px}}
+</style>
+<header id="topbar" class="panel">
+  <span class="brand">New Chess Order</span>
+  <div class="stats" id="stats"></div>
+  <div class="acts">
+    <button class="btn" id="bNotes" aria-label="Notifications"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/></svg><span id="noteCount"></span></button>
+    <button class="btn" id="bStand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="lbl">Standings</span></button>
+    <button class="btn" id="bOnline"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><span class="lbl">Play online</span></button>
+    <button class="btn" id="bSignOut" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10"/></svg><span class="lbl">Sign out</span></button>
+    <button class="btn" id="bPractice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21h6M8 17h8l-1-5 2-3-3-1-1-4-2 2-2-2-1 4-3 1 2 3z"/></svg><span class="lbl">Practice</span></button>
+    <button class="btn" id="bRules"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"/></svg><span class="lbl">Rules</span></button>
+  </div>
+</header>
+
+<style>
+#inspector{position:fixed;top:78px;right:10px;width:340px;max-height:calc(100% - 170px);overflow:auto;padding:18px;z-index:9;display:none}
+#inspector.on{display:block}
+#inspector h2{font-size:32px}
+#inspector .sub{color:var(--mute);margin:4px 0 12px}
+#inspector .row{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.owner{display:flex;gap:12px;align-items:center;padding:12px;border-radius:12px;background:rgba(242,236,221,.05);margin:12px 0}
+.owner b{display:block}
+.odds{margin:12px 0}.odds .track{height:8px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden;margin-top:6px}.odds .track i{display:block;height:100%;background:var(--brass)}
+.reason{color:#f0b2a6;font-size:15px;margin:10px 0 0}
+.close{position:absolute;top:8px;right:8px;width:40px;height:40px;border:0;background:transparent;border-radius:10px;cursor:pointer;font-size:22px;color:var(--mute)}
+.close:hover{background:rgba(255,255,255,.08)}
+.nbrs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.nbrs button{border:1px solid var(--line);background:transparent;border-radius:999px;padding:4px 10px;font-size:14px;cursor:pointer}
+.mode-intro #inspector,.mode-battle #inspector{display:none!important}
+#dock{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:8px 8px 8px 16px;z-index:9;width:min(760px,calc(100% - 20px))}
+#dock .hint{flex:1;font-size:15px}
+#dock .hint b{color:var(--brass);font-weight:500}
+.mode-intro #dock,.mode-battle #dock,.mode-loading #dock{display:none}
+@media(max-width:760px){
+  #inspector{top:auto;bottom:84px;left:10px;right:10px;width:auto;max-height:52%}
+  #inspector h2{font-size:26px}
+  #dock .hint{font-size:14px}
+}
+</style>
+<aside id="inspector" class="panel" aria-live="polite"></aside>
+<div id="dock" class="panel"><div class="hint" id="hint"></div><div id="dockActs" style="display:flex;gap:8px"></div></div>
+
+<style>
+#intro{position:fixed;top:0;bottom:0;left:0;width:min(520px,100%);padding:clamp(20px,4vw,44px);overflow:auto;z-index:12;background:linear-gradient(90deg,rgba(10,20,17,.96) 70%,rgba(10,20,17,0));display:none}
+.mode-intro #intro{display:block}
+#intro h1{font-size:clamp(40px,6vw,56px);color:var(--brass)}
+#intro .lede{font-size:19px;margin:12px 0 26px;max-width:36ch}
+#intro label.f{display:block;font-weight:500;margin:18px 0 8px}
+#intro input[type=text]{width:100%;min-height:48px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.06);padding:0 14px;font:inherit;font-size:17px;color:var(--ink)}
+.picks{display:flex;flex-wrap:wrap;gap:8px}
+.pick{width:58px;height:60px;border-radius:12px;border:2px solid transparent;background:rgba(255,255,255,.06);cursor:pointer;display:grid;place-items:center}
+.pick svg{width:30px;height:30px;fill:currentColor}
+.pick[aria-pressed=true]{border-color:var(--brass);background:rgba(214,174,85,.16)}
+.pick:not([aria-pressed=true]) .emb{opacity:.72}
+.pick .emb{pointer-events:none}
+.swatch{width:44px;height:44px;border-radius:50%;border:3px solid transparent;cursor:pointer;box-shadow:inset 0 0 0 2px rgba(0,0,0,.25)}
+.swatch[aria-pressed=true]{border-color:var(--ink)}
+.lands{display:grid;gap:12px}
+.land{display:grid;grid-template-columns:120px 1fr;gap:14px;align-items:center;text-align:left;padding:10px;border-radius:14px;border:2px solid var(--line);background:rgba(255,255,255,.04);cursor:pointer}
+.land[aria-pressed=true]{border-color:var(--brass);background:rgba(214,174,85,.12)}
+.land svg{width:120px;height:80px;border-radius:9px;display:block}
+.land h3{font-size:24px}
+.land p{margin:4px 0 0;font-size:14px;color:var(--mute)}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:26px}
+.lvls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.lvl{display:grid;gap:2px;align-content:start;text-align:left;padding:10px;border-radius:12px;border:2px solid var(--line);background:rgba(255,255,255,.04);cursor:pointer}
+.lvl b{font-size:16px}.lvl span{font-size:13px;color:var(--mute);line-height:1.3}
+.lvl[aria-pressed=true]{border-color:var(--brass);background:rgba(214,174,85,.12)}
+.lvchip{border:0;cursor:pointer;color:var(--brass)}
+@media(max-width:600px){.lvls{grid-template-columns:1fr}}
+/* Language switch and right-to-left layout for Arabic */
+.authline{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-8px 0 14px;font-size:14px;color:var(--mute)}
+.cnt{font-size:13px;color:var(--mute);margin-top:6px!important}
+.cnt b{color:var(--ink);font-weight:500}
+.cnt .me{color:var(--brass)}
+#topbar .btn[hidden]{display:none}
+.langsw{display:inline-flex;gap:2px;padding:3px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.05);margin-bottom:18px}
+.langsw button{min-height:38px;padding:0 16px;border:0;border-radius:999px;background:transparent;cursor:pointer;font-size:15px}
+.langsw button[lang=ar]{font-family:"Tajawal",sans-serif}
+.langsw button[aria-pressed=true]{background:var(--brass);color:#1d1707;font-weight:700}
+[lang=ar]{font-family:"Tajawal","Alegreya Sans",system-ui,sans-serif}
+[lang=ar] h1,[lang=ar] h2,[lang=ar] h3{font-family:"Aref Ruqaa",Georgia,serif;line-height:1.35}
+#intro[dir=rtl]{left:auto;right:0;background:linear-gradient(270deg,rgba(10,20,17,.96) 70%,rgba(10,20,17,0))}
+[dir=rtl] .land,[dir=rtl] .lvl{text-align:right}
+#mbox[dir=rtl] .close{right:auto;left:8px}
+#mbox[dir=rtl] h2{padding-right:0;padding-left:36px}
+@media(max-width:600px){#intro,#intro[dir=rtl]{width:100%;background:rgba(10,20,17,.93)}.land{grid-template-columns:90px 1fr}.land svg{width:90px;height:62px}}
+</style>
+<section id="intro" aria-label="Start"></section>
+
+<style>
+#modal{position:fixed;inset:0;display:none;place-items:center;padding:16px;z-index:30;background:rgba(5,10,9,.55)}
+#modal.on{display:grid}
+#modal .box{position:relative;width:min(620px,100%);max-height:calc(100% - 20px);overflow:auto;padding:clamp(18px,3vw,30px)}
+#modal .box.wide{width:min(860px,100%)}
+#modal h2{font-size:clamp(28px,4vw,40px);padding-right:36px}
+#modal .lead{color:var(--mute);margin:6px 0 18px}
+.types{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}
+.type{text-align:left;padding:12px;border-radius:12px;border:2px solid var(--line);background:rgba(255,255,255,.04);cursor:pointer}
+.type[aria-pressed=true]{border-color:var(--brass)}
+.type[disabled]{opacity:.55;cursor:not-allowed}
+.type b{display:block;font-size:16px}.type span{font-size:13px;color:var(--mute)}
+@media(max-width:600px){.types{grid-template-columns:1fr}}
+.vs{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center;margin:16px 0}
+.side{padding:14px;border-radius:12px;background:rgba(255,255,255,.05);text-align:center}
+.side .emb{width:56px;height:62px;margin-bottom:8px}.side .emb svg{width:36px;height:36px}
+.side b{display:block;font-size:18px}.side small{color:var(--mute);font-size:14px}
+.vs .x{font-family:"Aref Ruqaa",serif;font-size:28px;color:var(--brass)}
+.thread{display:grid;gap:8px;margin:14px 0;max-height:240px;overflow:auto}
+.msg{padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.05);font-size:15px}
+.msg.you{background:rgba(214,174,85,.14);margin-left:30px}.msg.them{margin-right:30px}
+.msg .st{font-size:13px;color:var(--mute)}
+.compose{display:grid;gap:10px;padding:14px;border-radius:12px;border:1px dashed var(--line);margin:12px 0}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{min-height:38px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:transparent;cursor:pointer;font-size:14px}
+.seg button[aria-pressed=true]{background:var(--ink);color:#132420}
+.seg button[disabled]{opacity:.4;cursor:not-allowed}
+input[type=range]{width:100%;accent-color:var(--brass)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+.cfg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
+.cfg label{display:grid;gap:4px;font-size:14px}
+.cfg input{min-height:42px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--ink);padding:0 10px;font:inherit;font-size:16px}
+.tag{font-size:12px;padding:1px 7px;border-radius:6px;background:rgba(214,174,85,.18);color:var(--brass);margin-left:4px}
+.tag.open{background:rgba(143,214,255,.15);color:var(--sky)}
+@media(max-width:600px){.cfg{grid-template-columns:1fr}}
+.notes{display:grid;gap:6px}
+.note{display:flex;gap:10px;align-items:flex-start;padding:10px;border-radius:10px;background:rgba(255,255,255,.04);text-align:left;border:0;width:100%;cursor:pointer}
+.note .d{font-size:13px;color:var(--mute);white-space:nowrap;padding-top:2px}
+.note.alert{background:rgba(216,69,47,.16)}.note.win{background:rgba(95,191,127,.12)}.note.loss{background:rgba(216,69,47,.1)}
+.laws h3{font-size:22px;margin:20px 0 6px;color:var(--brass)}
+.laws p,.laws li{font-size:15px;margin:4px 0}
+.laws ul{margin:4px 0;padding-left:20px}
+.laws .src{font-size:13px;color:var(--mute);margin-top:18px}
+.olh{font-size:22px;margin:22px 0 8px}
+.olp{margin:10px 0 6px;font-size:14px}
+.inp{flex:1;min-width:150px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--ink);padding:0 14px;font:inherit;font-size:17px;letter-spacing:.08em;text-transform:uppercase}
+.big{font-family:"Aref Ruqaa",serif;font-size:clamp(40px,7vw,64px);line-height:1;color:var(--brass)}
+.promo{display:flex;gap:10px;justify-content:center;margin-top:14px}
+.promo button{width:70px;height:70px;border-radius:14px;border:1px solid var(--line);background:rgba(255,255,255,.07);font-size:44px;cursor:pointer;line-height:1}
+</style>
+<div id="modal" role="dialog" aria-modal="true"><div class="box panel" id="mbox"></div></div>
+
+<style>
+#hud{display:none}
+.mode-battle #hud{display:block}
+.pcard{position:fixed;left:12px;display:flex;align-items:center;gap:12px;padding:10px 12px;z-index:8;min-width:250px}
+.pcard.top{top:12px}.pcard.bot{bottom:12px}
+.pcard b{display:block;font-size:17px;line-height:1.2}.pcard small{color:var(--mute);font-size:13px}
+.clock{margin-left:auto;font-variant-numeric:tabular-nums;font-size:28px;font-weight:700;padding:2px 12px;border-radius:10px;background:rgba(0,0,0,.35);min-width:96px;text-align:center}
+.clock.run{background:var(--ink);color:#132420}
+.clock.low{background:var(--red);color:#fff}
+.thinking{font-size:13px;color:var(--brass)}
+#side{position:fixed;top:12px;right:12px;bottom:12px;width:300px;display:flex;flex-direction:column;gap:10px;padding:14px;z-index:8}
+#side h3{font-size:22px}
+#status{font-size:15px;color:var(--mute);min-height:22px}
+#moves{flex:1;overflow:auto;font-variant-numeric:tabular-nums;font-size:15px;display:grid;grid-template-columns:34px 1fr 1fr;align-content:start;gap:2px 6px;padding:6px;border-radius:10px;background:rgba(0,0,0,.2)}
+#moves .no{color:var(--mute)}
+#offerBox{display:grid;gap:8px;padding:10px;border-radius:12px;background:rgba(255,255,255,.05)}
+#offerBox .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.pending{padding:10px;border-radius:10px;background:rgba(214,174,85,.16);font-size:15px}
+.pending .row{margin-top:8px}
+#side .tools{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+#side .tools .btn{padding:0 6px;font-size:14px}
+.toggle{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer}
+.toggle input{width:18px;height:18px;accent-color:var(--brass)}
+#sideToggle{display:none}
+@media(max-width:860px){
+  .pcard{min-width:0;left:8px;right:8px;padding:6px 8px}.pcard .emb{width:32px;height:36px}.pcard .emb svg{width:20px;height:20px}
+  .pcard b{font-size:15px}.clock{font-size:22px;min-width:80px}
+  .pcard.bot{bottom:66px}
+  #side{top:auto;left:8px;right:8px;bottom:8px;width:auto;max-height:52px;overflow:hidden;padding:8px 10px;transition:max-height .25s}
+  #side.open{max-height:72%;overflow:auto}
+  #sideToggle{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px;border:0;background:transparent;cursor:pointer;width:100%;padding:0}
+  #side h3{display:none}
+  #moves{min-height:90px}
+}
+</style>
+<div id="hud">
+  <div class="pcard top panel" id="pTop"></div>
+  <div class="pcard bot panel" id="pBot"></div>
+  <aside id="side" class="panel">
+    <button id="sideToggle" aria-expanded="false"><span id="sideStatus">Battle</span><span class="chip">Moves and offers</span></button>
+    <h3 id="bTitle">Battle</h3>
+    <div id="status" aria-live="polite"></div>
+    <div id="moves" aria-label="Move list"></div>
+    <div id="offerBox"></div>
+    <div class="tools">
+      <button class="btn sm" id="bDraw">Offer draw</button>
+      <button class="btn sm" id="bClaim" title="Claim a draw by threefold repetition or the fifty-move rule">Claim draw</button>
+      <button class="btn sm" id="bResign">Resign</button>
+      <button class="btn sm" id="bLaws">Laws</button>
+      <button class="btn sm" id="bCam" aria-pressed="false" title="Allow dragging to turn the board and scrolling to zoom">Unlock view</button>
+      <button class="btn sm" id="bView">Reset view</button>
+    </div>
+  </aside>
+</div>
+
+<style>
+#toasts{position:fixed;top:76px;left:50%;transform:translateX(-50%);display:grid;gap:8px;z-index:40;width:min(460px,calc(100% - 20px));pointer-events:none}
+.toast{padding:12px 16px;border-radius:12px;background:var(--panel2);border:1px solid var(--line);box-shadow:0 10px 30px rgba(0,0,0,.4);font-size:15px;animation:tin .25s ease-out}
+.toast.win{border-color:var(--green)}.toast.alert,.toast.loss{border-color:var(--red)}
+@keyframes tin{from{opacity:0;transform:translateY(-8px)}}
+.mode-battle #toasts{top:92px}
+</style>
+<div id="toasts" aria-live="polite"></div>
+
+<script type="module">
+  // Show a clear message if the 3D module cannot load.
+  setTimeout(() => { const m = document.getElementById('loadmsg'); if (m && document.body.classList.contains('mode-loading')) m.textContent = 'Still loading. Check your connection, then reload the page.'; }, 15000);
+  window.addEventListener('error', e => { const m = document.getElementById('loadmsg'); if (m && document.body.classList.contains('mode-loading')) m.textContent = 'Could not start: ' + (e.message || 'script error') + '. Reload to try again.'; });
+</script>
+<script type="module" src="main.js"></script>
+</body>
+</html>
