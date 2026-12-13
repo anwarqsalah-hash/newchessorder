@@ -21,7 +21,9 @@ npx serve public
 
 or `firebase serve --only hosting` / `firebase emulators:start`.
 
-There are no tests or linters in the repo.
+`.claude/launch.json` defines a `static` preview server (`python -m http.server 5173 --directory public`).
+
+There are no tests or linters in the repo. `game.js` and `engine.js` are pure, so rules can be checked from Node: `node --input-type=module -e "const G = await import('file:///<abs path>/public/game.js'); ..."`.
 
 ## Module map (`public/`)
 
@@ -33,7 +35,7 @@ Dependency direction: `main.js` → `scene.js`, `game.js`, `engine.js`, `online.
 | `main.js` | The whole UI and game flow (~1400 lines): intro/profile, map HUD, challenge + negotiation modals, battle screen, AI turn driver, online lobby/battle, panels, season end, boot. Holds the global state `S` (world) and `B` (current battle). |
 | `engine.js` | Chess rules + AI search. Board is a 64-element array of piece chars, `sq = rank*8 + file`, rank 0 = white's first rank; `'PNBRQK'` white, lowercase black, `''` empty. State `{ b, t, c, ep, h, n }` mirrors FEN. Exports `legalMoves`, `makeMove` (immutable, returns new state), `toSAN`, `fromFEN/toFEN`, `posKey`, `ChessGame` (history + status + draw claims), `search` (iterative-deepening negamax + alpha-beta + quiescence, PST eval, time-limited, optional `noise` for weaker play). |
 | `ai-worker.js` | Web Worker wrapper around `search` so the clock and 3D stay smooth. `main.js#think` falls back to main-thread search if the worker fails or times out. |
-| `game.js` | The strategy layer, pure logic: `DEFAULT_CONFIG` (tunable numbers, many marked [Proposed]/[Open] from the design doc), regions, 18 forts with neighbor graph, 6 AI lords with personalities, challenges, negotiation AI, battle results, Elo, income, vassalage/exile, day advance (`endDay`), season end and crowning. |
+| `game.js` | The strategy layer, pure logic: `FEATURES` flags, `DEFAULT_CONFIG` (tunable numbers, many marked [Proposed]/[Open] from the design doc), regions, 18 forts with neighbor graph, 6 AI lords with personalities, home forts, challenges with region lock and treason, negotiation AI (tribute, truce, alliance, vassalage), battle results, Elo, income, being driven out and exile, kings, day advance (`endDay`). Seasons are kept but switched off. |
 | `scene.js` | `World3D`: Three.js renderer for both the procedural terrain map (forts, territory paint, labels, fly-to camera) and the 3D chess board (region-themed boards and piece styles, move animation, highlights, orbit camera). |
 | `online.js` | Firebase data layer only (Auth + Firestore): sign-in, `players/{uid}` profiles + `results` subcollection, `realms/{uid}` registrations with count queries, `games/{CODE}` online matches (6-char codes, moves as UCI, server-checked clocks, draw offers, Elo K=32 applied once per game). |
 | `firebase-config.js` | Public web config. Security relies on `firestore.rules`. |
@@ -42,16 +44,31 @@ Dependency direction: `main.js` → `scene.js`, `game.js`, `engine.js`, `online.
 ## How the game works
 
 ### World (single player, `game.js`)
-- Three regions: **mountains**, **seaside**, **desert**, each with 6 forts (one capital) and its own fort/board/piece style.
-- The player picks a name, color, emblem and homeland; they start with one level-0 fort (`START_FORT`). On the map, forts the player owns are labeled with the player's profile tag (emblem badge + name, built in `main.js#refresh`) instead of the fort name; other forts show an owner-color dot + fort name. The fort name stays in the inspector panel. Six AI lords (aggressive or diplomatic) own the rest of the named forts; the remainder are held by the **Free garrison** (rating 900).
-- **Turn structure is by day.** On the player's day they can challenge a neighboring fort (`canChallenge` enforces adjacency, shields, truces, daily attack/defense limits, rating gap). `endDay` pays income (base + per fort; vassals pay a share to their ruler), resets limits, lets AI lords attack (AI-vs-AI fights are resolved by rating probability, `resolveAI`), and may return one incoming challenge against the player.
-- **Negotiation before (and during) a battle:** tribute (always paid by the defender, capped at `tributeMaxPct` of gold) or truce. `aiAccepts`/`aiOpeningOffer` decide AI behavior from win probability, fort value and personality. Mid-battle the AI uses its search evaluation (`aiWinP`) to judge offers; each side has `midgameOffers`.
-- **Battle outcome** (`applyBattle`): attacker win captures the fort (level drops by one); defender win grants a shield and reward gold; draw keeps the fort with the defender. Elo updates both sides. A lord who loses its last fort is exiled to a free fort elsewhere; the player losing everything chooses exile (`playerExile`) or vassalage (`playerVassal`), and a vassal can later rebel (`winIndependence`).
-- **Season** ends after `seasonDays` or when one side holds every fort; `crown` records the ruler in `history` and a new season starts with ratings carried over.
+The rules source of truth is the design document **"New Chess Order Rules", December 13, 2026** (kept outside the repo, at `C:\Anwar\ChessGame\New Chess Order Rules-Dec13.pdf`). Values it marks *(proposed)* live in `DEFAULT_CONFIG` and are editable in the Rules panel.
+
+The rules talk about a map of **tiles** grouped into **districts** of 5 with **chiefs**. That map does not exist yet: **each fort stands in for a tile**, and "more than half of a region's districts" is read as more than half of the region's forts. Districts and chiefs are not implemented.
+
+- Three regions: **mountains**, **seaside**, **desert**, each with 6 forts (one capital). Regions change only the look of the board and pieces, never the chess rules.
+- The player picks a name, color, emblem and homeland; they start with one humble fort (`START_FORT`), their **home fort** (`player.home`; every side has one, see `homeFortOf`). On the map, forts the player owns are labeled with the player's profile tag (emblem badge + name, built in `main.js#refresh`) instead of the fort name; other forts show an owner-color dot + fort name. The fort name stays in the inspector panel. Six AI lords (aggressive or diplomatic) own the rest of the named forts; the remainder are neutral, held by the **Free garrison** (the AI guards, rating 900).
+- **Turn structure is by day.** On the player's day they can challenge a neighboring fort. `canChallenge` enforces adjacency, the **region lock** (only a king may attack forts outside their own region), shields, the garrison retry wait, daily attack/defense limits and the rating gap. `endDay` pays income (vassals pay `vassalSharePct` to their ruler), resets limits, returns exiled lords when a fort is free, lets AI lords attack (AI-vs-AI fights are resolved by rating probability, `resolveAI`), updates kings, and may return one incoming challenge against the player.
+- **Battle outcome** (`applyBattle`):
+  - Attacker wins: takes the fort. If it was the defender's home fort, the attacker also takes every fort the defender holds in that region, and the defender is **driven out** of the region (`driveOut`).
+  - Defender wins, **or the battle is drawn** (a draw goes to the defender): the defender keeps the fort, gets a shield and `defenderReward`, and **claims one of the attacker's forts** (one bordering the contested fort, not the attacker's home if possible: `claimTarget`). Whether losing your own home this way also drives you out is still open in the rules, so it does not.
+  - Against a **neutral garrison**, losing costs nothing (no fort, no rating), only a wait of `guardRetryDays` before trying that fort again (`fort.retry`).
+  - A side driven out moves to its forts in another region if it has any. Otherwise a lord is exiled to a free fort elsewhere (`exileLord`), and the player picks a new region in `main.js#chooseFate` (`playerExile(s, region)`). Vassalage is never an outcome of a loss.
+- **Negotiation before and during a battle** (`aiAccepts`, `aiOpeningOffer`, `applyDeal`; each side has `midgameOffers` in battle). An accepted deal ends the challenge or battle at once.
+  - **Tribute** is always paid by the defender, capped at `tributeMaxPct` of their gold.
+  - **Truce** lasts `truceDays`.
+  - **Alliance** (`s.alliances`) is a lasting treaty: allies may not attack each other.
+  - **Vassalage** (`setVassal`, `vassalTerms`): the lower-rated side serves the higher-rated one, keeps its forts and pays a share of income.
+  - The free garrison only takes tribute or a truce.
+- **Treason** (`treatyBetween`, `commitTreason`): attacking a truce partner, ally, ruler or vassal is allowed but breaks the treaty and marks the attacker as a **traitor** for `traitorDays`, shown on the topbar, the inspector and as a dagger on the map. `betrayals` counts up for good. AI lords never commit treason.
+- **Kings** (`updateKings`, `s.kings`, `s.crownWatch`): a side holding more than half of its *own* region's forts for `kingDays` days in a row becomes king of that region. The title is lost on holding half or fewer. Kings may attack forts in other regions, which is how a player who was driven out can return.
+- **On hold / planned for later** (per the rules doc): Coup d'État rebellions (removed; open rebellions in old saves are cancelled), Ministers of War, land deals, scheduled battles with availability windows (not applicable while every opponent is an AI that is always present). `FEATURES` in `game.js` switches off **seasons, fort upgrades and standings**. Their code (`seasonOver`, `crown`, `upgradeFort`, the Standings panel) is kept but disabled.
 - Difficulty `level` (beginner/intermediate/advanced) scales both AI chess strength (`AI_STRENGTH` in `main.js`: depth, noise, time) and how often lords attack.
 
 ### Battles (`main.js` + `engine.js`)
-- Random colors; clocks of `clockMin` minutes each, no increment.
+- Random colors; clocks of `clockMin` minutes each, no increment. The board uses the defender's regional look (`battleRegion`); each side keeps its own piece style.
 - Rules follow the FIDE Laws of Chess closely and the code comments cite them: automatic endings are checkmate, stalemate and dead position (`deadPosition`/`canMate`); threefold repetition and the fifty-move rule are **claims** (`claimNow`, `claimWith`), not automatic; flag fall is a draw when the opponent cannot mate. SAN uses `0-0` and `e8Q` style.
 
 ### Online play

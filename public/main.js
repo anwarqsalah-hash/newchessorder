@@ -36,6 +36,9 @@ const ICON = {
   fort: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 21V10h3V7h3v3h2V5h2v5h2V7h3v3h3v11h-7v-5h-4v5z"/></svg>',
   rating: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>',
   sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg>',
+  traitor: '<svg viewBox="0 0 24 24" fill="#ff6b5a"><path d="M14.5 2.5l2 2-8.6 8.6-2-2zM5.2 12.4l6.4 6.4-1.4 1.4-1.6-1.6-3 3-1.6-1.6 3-3-1.6-1.6z"/></svg>',
+  king: '<svg viewBox="0 0 24 24" fill="#f4d27a" stroke="#6b4e12" stroke-width="1"><path d="M3 8l4.5 3.5L12 4l4.5 7.5L21 8l-2 11H5z"/><circle cx="12" cy="15" r="1.6" fill="#9c2235"/></svg>',
+  ally: '<svg viewBox="0 0 24 24" fill="none" stroke="#8fd6ff" stroke-width="2.2"><path d="M3 12l4-4 4 3 3-3 7 6M7 15l3 3M10 13l4 4M13 11l4 4"/></svg>',
 };
 const emb = (id, color, emblem) => `<span class="emb" style="background:${esc(color)};color:${lum(color) > 0.6 ? '#1b1a16' : '#fff'}"><svg viewBox="0 0 24 24">${EMB[emblem] || EMB.tower}</svg></span>`;
 function lum(hex) { const n = parseInt(hex.slice(1), 16); return ((n >> 16) * 0.299 + ((n >> 8) & 255) * 0.587 + (n & 255) * 0.114) / 255; }
@@ -148,7 +151,7 @@ function showIntro() {
       ${authLine()}
       <h1>${t('title')}</h1>
       <p class="lede">${t('lede')}</p>
-      ${saved?.player ? `<div class="owner">${emb('you', saved.player.color, saved.player.emblem)}<div><b>${esc(saved.player.name)}</b><span class="mute">${t('seasonDay', { s: saved.season, d: saved.day })}</span></div><button class="btn gold" id="cont" style="margin-inline-start:auto">${t('cont')}</button></div><p class="mute">${t('orNew')}</p>` : ''}
+      ${saved?.player ? `<div class="owner">${emb('you', saved.player.color, saved.player.emblem)}<div><b>${esc(saved.player.name)}</b><span class="mute">${G.FEATURES.seasons ? t('seasonDay', { s: saved.season, d: saved.day }) : t('dayN', { d: saved.day })}</span></div><button class="btn gold" id="cont" style="margin-inline-start:auto">${t('cont')}</button></div><p class="mute">${t('orNew')}</p>` : ''}
       <label class="f" for="nm">${t('yourName')}</label>
       <input type="text" id="nm" maxlength="24" autocomplete="nickname" dir="auto" placeholder="${esc(t('namePh'))}" value="${esc(prof.name)}">
       <label class="f">${t('emblem')}</label>
@@ -233,18 +236,24 @@ function refresh() {
   if (!S) return;
   const p = S.player, mine = G.fortsOf(S, 'you');
   $('#stats').innerHTML = `
-    <span class="chip">${ICON.sun}Day ${S.day} of ${S.config.seasonDays}</span>
+    <span class="chip">${ICON.sun}Day ${S.day}${G.FEATURES.seasons ? ` of ${S.config.seasonDays}` : ''}</span>
     <span class="chip">${ICON.gold}${p.gold} gold</span>
     <span class="chip">${ICON.fort}${mine.length} ${mine.length === 1 ? 'fort' : 'forts'}</span>
     <span class="chip">${ICON.rating}${p.rating}</span>
     <button class="chip lvchip" id="lvChip" title="Change level in Rules">${levelName(S.config.level)}</button>
-    ${p.status === 'vassal' ? `<span class="chip">Vassal of ${esc(G.nameOf(S, p.ruler))}</span>` : ''}`;
+    ${G.isKing(S, 'you') ? `<span class="chip">${ICON.king}King of the ${G.REGIONS[p.homeland].name.toLowerCase()}</span>` : G.daysToCrown(S, 'you') != null ? `<span class="chip" title="Keep more than half of your region's forts">${ICON.king}Crowned in ${G.daysToCrown(S, 'you')} ${G.daysToCrown(S, 'you') === 1 ? 'day' : 'days'}</span>` : ''}
+    ${p.status === 'vassal' ? `<span class="chip">Vassal of ${esc(G.nameOf(S, p.ruler))}</span>` : ''}
+    ${G.isTraitor(S, 'you') ? `<span class="chip" title="${p.betrayals} ${p.betrayals === 1 ? 'betrayal' : 'betrayals'} on record">${ICON.traitor}Traitor until day ${p.traitorUntil}</span>` : ''}`;
   $('#lvChip').onclick = () => $('#bRules').click();
+  $('#bStand').hidden = !G.FEATURES.standings;
   const unread = S.notes.filter(n => !n.read).length;
   $('#noteCount').innerHTML = unread ? `<span class="badge">${unread}</span>` : '';
   for (const f of Object.values(S.forts)) {
     const o = G.ownerOf(S, f.owner);
-    const icons = (f.capital ? ICON.crown : '') + (f.shieldUntil > S.day ? ICON.shield : '') + (f.challenge ? ICON.swords : '') + (f.owner !== 'you' && G.truceBetween(S, 'you', f.owner) ? ICON.dove : '');
+    const tie = f.owner !== 'you' && G.treatyBetween(S, 'you', f.owner);
+    const icons = (f.owner !== 'free' && G.kingOf(S, f.region) === f.owner && G.homeFortOf(S, f.owner)?.id === f.id ? ICON.king : f.capital ? ICON.crown : '')
+      + (G.isTraitor(S, f.owner) ? ICON.traitor : '') + (f.shieldUntil > S.day ? ICON.shield : '') + (f.challenge ? ICON.swords : '')
+      + (tie ? (tie.type === 'truce' ? ICON.dove : ICON.ally) : '');
     const cls = [f.owner === 'you' ? 'mine' : '', G.canChallenge(S, 'you', f.id).ok ? 'target' : '', selected === f.id ? 'sel' : ''].join(' ');
     // Your own forts carry your profile tag (emblem, colour and name) instead of the fort name.
     const tag = f.owner === 'you'
@@ -262,29 +271,38 @@ function renderInspector() {
   const f = S.forts[selected], owner = G.ownerOf(S, f.owner), R = G.REGIONS[f.region];
   const mine = f.owner === 'you', can = G.canChallenge(S, 'you', f.id);
   const p = G.winProb(S.player.rating, owner.rating);
+  const tie = !mine && G.treatyBetween(S, 'you', f.owner);
+  const isHome = f.owner !== 'free' && G.homeFortOf(S, f.owner)?.id === f.id;
   const chips = [
+    isHome ? `<span class="chip">${ICON.fort}Home fort</span>` : '',
     f.capital ? `<span class="chip">${ICON.crown}Capital</span>` : '',
-    `<span class="chip">Level ${f.level}${f.level === 0 ? ', humble' : ''}</span>`,
+    G.FEATURES.upgrades ? `<span class="chip">Level ${f.level}${f.level === 0 ? ', humble' : ''}</span>` : '',
     f.shieldUntil > S.day ? `<span class="chip">${ICON.shield}Shield until day ${f.shieldUntil}</span>` : '',
     f.challenge ? `<span class="chip">${ICON.swords}Under challenge</span>` : '',
-    !mine && f.owner !== 'free' && G.truceBetween(S, 'you', f.owner) ? `<span class="chip">${ICON.dove}Truce until day ${G.truceBetween(S, 'you', f.owner).until}</span>` : '',
+    tie?.type === 'truce' ? `<span class="chip">${ICON.dove}Truce until day ${tie.until}</span>` : '',
+    tie?.type === 'alliance' ? `<span class="chip">${ICON.ally}Your ally</span>` : '',
     f.ruler ? `<span class="chip">Vassal of ${esc(G.nameOf(S, f.ruler))}</span>` : '',
+    f.owner === 'free' && (f.retry?.you || 0) > S.day ? `<span class="chip">Retry on day ${f.retry.you}</span>` : '',
   ].join('');
   const ownerEmblem = f.owner === 'you' ? S.player.emblem : LORD_EMB[f.owner];
+  const ownerTitle = [
+    f.owner !== 'free' && G.isKing(S, f.owner) ? `${ICON.king}King of the ${G.REGIONS[G.homeRegion(S, f.owner)].name.toLowerCase()}` : '',
+    G.isTraitor(S, f.owner) ? `${ICON.traitor}Traitor until day ${owner.traitorUntil}` : '',
+    f.owner !== 'free' && owner.betrayals ? `${owner.betrayals} ${owner.betrayals === 1 ? 'betrayal' : 'betrayals'} on record` : '',
+  ].filter(Boolean).map(x => `<span class="otitle">${x}</span>`).join('');
   let actions = '';
   if (mine) {
     const cost = S.config.upgradeCosts[f.level];
-    actions = cost != null
+    if (G.FEATURES.upgrades) actions = cost != null
       ? `<button class="btn gold" id="iUp" ${S.player.gold < cost ? 'disabled' : ''}>Upgrade the look, ${cost} gold</button><p class="mute" style="font-size:14px">Upgrades change how the fort looks. They give no battle advantage.</p>`
       : '<p class="mute">This fort is fully upgraded.</p>';
-    if (S.player.status === 'vassal' && f.ruler) {
-      const ready = S.day >= S.player.rebelDay;
-      actions += `<button class="btn red" id="iRebel" ${ready ? '' : 'disabled'}>Start a rebellion</button><p class="mute" style="font-size:14px">${ready ? 'Win to restore your independence. Coup d’État rules are pending, so rebellions use the standard battle.' : `You can rebel from day ${S.player.rebelDay}.`}</p>`;
-    }
+    if (isHome) actions += `<p class="mute" style="font-size:14px">Your home fort. Lose it in defense and you are driven out of the ${G.REGIONS[f.region].name.toLowerCase()}, with every fort you hold here.</p>`;
   } else if (f.challenge && S.challenges[f.challenge]?.attacker === 'you') {
     actions = `<button class="btn gold" id="iOpen">Open your challenge</button>`;
+  } else if (can.ok && can.treason) {
+    actions = `<button class="btn red" id="iAtk">Break the ${{ alliance: 'alliance', vassal: 'vassalage', truce: 'truce' }[can.treason.type]} and attack</button><p class="reason">This is treason: you will be marked as a traitor for ${S.config.traitorDays} days, on your profile and on the map.</p>`;
   } else if (can.ok) {
-    actions = `<button class="btn red" id="iAtk">Challenge for ${esc(f.name)}</button>`;
+    actions = `<button class="btn red" id="iAtk">Challenge for ${esc(f.name)}</button>${f.owner === 'free' ? '<p class="mute" style="font-size:14px">Losing to a garrison costs nothing but a short wait.</p>' : `<p class="mute" style="font-size:14px">If you lose, ${esc(owner.name)} claims one of your forts.</p>`}`;
   } else {
     actions = `<p class="reason">${esc(can.reason)}</p>`;
   }
@@ -293,7 +311,7 @@ function renderInspector() {
     <h2>${esc(f.name)}</h2>
     <p class="sub">${R.name}, ${R.fort.toLowerCase()}</p>
     <div class="row">${chips}</div>
-    <div class="owner">${emb(f.owner, owner.color, ownerEmblem)}<div><b>${esc(mine ? S.player.name + ' (you)' : owner.name)}</b><span class="mute">Rating ${owner.rating}${f.owner !== 'you' && f.owner !== 'free' ? `, ${G.fortsOf(S, f.owner).length} forts, ${owner.personality}` : ''}</span></div></div>
+    <div class="owner">${emb(f.owner, owner.color, ownerEmblem)}<div><b>${esc(mine ? S.player.name + ' (you)' : owner.name)}</b><span class="mute">Rating ${owner.rating}${f.owner !== 'you' && f.owner !== 'free' ? `, ${G.fortsOf(S, f.owner).length} forts, ${owner.personality}` : ''}</span>${ownerTitle}</div></div>
     ${!mine ? `<div class="odds"><span class="mute">Your estimated chance to win a battle here</span> <b>${Math.round(p * 100)}%</b><div class="track"><i style="width:${p * 100}%"></i></div></div>` : ''}
     ${actions}
     <p class="mute" style="margin:14px 0 0;font-size:14px">Borders</p>
@@ -303,7 +321,6 @@ function renderInspector() {
   $('#iUp')?.addEventListener('click', () => { if (G.upgradeFort(S, f.id)) { toast(`${f.name} now looks like a level ${f.level} fort.`); refresh(); } });
   $('#iAtk')?.addEventListener('click', () => openChallenge(f.id));
   $('#iOpen')?.addEventListener('click', () => { const c = S.challenges[f.challenge]; c.state === 'scheduled' ? openLobby(c) : openNegotiation(c); });
-  $('#iRebel')?.addEventListener('click', () => openRebellion(f.id));
   el.querySelectorAll('[data-n]').forEach(b => b.onclick = () => select(b.dataset.n));
 }
 
@@ -339,20 +356,25 @@ function endDay() {
 const TYPES = [
   { id: 'standard', name: 'Standard battle', d: `${'{m}'} minutes each, standard chess` },
   { id: 'ministers', name: 'Ministers of War', d: 'Rules pending. Proposed for capitals.', locked: true },
-  { id: 'coup', name: 'Coup d’État', d: 'Rules pending. Proposed for rebellions.', locked: true },
+  { id: 'coup', name: 'Coup d’État', d: 'On hold. Kept for later as the rebellion battle.', locked: true },
 ];
 
 function openChallenge(fid) {
   const f = S.forts[fid], d = G.ownerOf(S, f.owner);
   const p = G.winProb(S.player.rating, d.rating);
+  const can = G.canChallenge(S, 'you', fid), board = G.REGIONS[G.battleRegion(S, { defender: f.owner, fort: fid })].board;
+  const stakes = f.owner === 'free'
+    ? `Win and the fort is yours. Lose and it costs nothing: you can try again on day ${S.day + S.config.guardRetryDays}.`
+    : `Win and you take the fort${G.homeFortOf(S, f.owner)?.id === fid ? ' and all its territory, since it is their home fort' : ''}. Lose or draw and ${esc(d.name)} keeps it and claims one of your forts.`;
   const box = openModal(`
     <h2>Challenge for ${esc(f.name)}</h2>
-    <p class="lead">${esc(d.name)} holds this ${G.REGIONS[f.region].fort.toLowerCase()}. The battle is fought on their ${G.REGIONS[f.region].board.toLowerCase()}.</p>
+    <p class="lead">${esc(d.name)} holds this ${G.REGIONS[f.region].fort.toLowerCase()}. The battle is fought on the defender’s ${board.toLowerCase()}.</p>
+    ${can.treason ? `<p class="reason" style="margin:0 0 12px">Treason: this attack breaks your ${{ alliance: 'alliance', vassal: 'vassalage', truce: 'truce' }[can.treason.type]} with ${esc(d.name)}. Everyone will see it, and you will be marked as a traitor for ${S.config.traitorDays} days.</p>` : ''}
     ${vsBlock('you', f.owner)}
     <p class="mute" style="margin:0">Battle type</p>
     <div class="types">${TYPES.map(t => `<button class="type" data-t="${t.id}" aria-pressed="${t.id === 'standard'}" ${t.locked ? 'disabled' : ''}><b>${t.name}</b><span>${t.d.replace('{m}', S.config.clockMin)}</span></button>`).join('')}</div>
-    <p>Your estimated chance to win: <b>${Math.round(p * 100)}%</b>. A challenge opens a negotiation window first. You can still fight if no deal is struck.</p>
-    <div class="actions"><button class="btn ghost" data-cancel>Cancel</button><button class="btn red" id="send">Send challenge</button></div>`);
+    <p>Your estimated chance to win: <b>${Math.round(p * 100)}%</b>. ${stakes} A challenge opens a negotiation window first. You can still fight if no deal is struck.</p>
+    <div class="actions"><button class="btn ghost" data-cancel>Cancel</button><button class="btn red" id="send">${can.treason ? 'Commit treason and attack' : 'Send challenge'}</button></div>`);
   box.querySelector('[data-cancel]').onclick = closeModal;
   $('#send').onclick = () => {
     const ch = G.openChallenge(S, 'you', fid, 'standard');
@@ -374,9 +396,18 @@ function vsBlock(a, d) {
 const offerText = (o, ch) => {
   const you = o.from === 'you', who = you ? 'You' : G.nameOf(S, o.from), v = (a, b) => (you ? a : b);
   if (o.type === 'truce') return `${who} ${v('propose', 'proposes')} a truce: no attacks between you for ${S.config.truceDays * 24} hours.`;
+  if (o.type === 'alliance' || o.type === 'vassal') return dealText(o, who, v);
   if (o.from === ch.defender) return `${who} ${v('offer', 'offers')} ${o.amount} gold in tribute to cancel the attack.`;
   return `${who} ${v('demand', 'demands')} ${o.amount} gold in tribute to call off the attack.`;
 };
+
+// Alliance and vassalage wording, shared by the negotiation window and the battle panel.
+function dealText(o, who, v) {
+  if (o.type === 'alliance') return `${who} ${v('propose', 'proposes')} an alliance: allies may not attack each other. The challenge ends.`;
+  const vassal = o.vassal === 'you' ? 'you' : G.nameOf(S, o.vassal);
+  if (o.vassal === o.from) return `${who} ${v('offer', 'offers')} to become ${o.from === 'you' ? 'their' : 'your'} vassal, paying ${S.config.vassalSharePct}% of ${o.from === 'you' ? 'your' : 'their'} income. The challenge ends.`;
+  return `${who} ${v('demand', 'demands')} that ${vassal} become ${o.from === 'you' ? 'your' : 'their'} vassal, paying ${S.config.vassalSharePct}% of ${o.vassal === 'you' ? 'your' : 'their'} income. The challenge ends.`;
+}
 
 // Shared negotiation view for outgoing and incoming challenges.
 function openNegotiation(ch, fresh = false) {
@@ -386,7 +417,7 @@ function openNegotiation(ch, fresh = false) {
   const pAi = G.winProb(ai.rating, S.player.rating);
   const myOffers = () => ch.offers.filter(o => o.from === 'you').length;
   let composing = { type: 'tribute', amount: 0 };
-  const maxT = G.maxTribute(S, ch.defender);
+  const maxT = G.maxTribute(S, ch.defender), vt = G.vassalTerms(S, ch.attacker, ch.defender);
   composing.amount = Math.max(10, Math.min(maxT, Math.round(G.fortValue(f) * 0.4)));
 
   const render = () => {
@@ -404,9 +435,14 @@ function openNegotiation(ch, fresh = false) {
         <div class="seg" id="seg">
           <button data-k="tribute" aria-pressed="${composing.type === 'tribute'}">${youAttack ? 'Demand tribute' : 'Offer tribute'}</button>
           <button data-k="truce" aria-pressed="${composing.type === 'truce'}">Truce</button>
-          <button disabled title="Planned for a later phase">Alliance</button><button disabled title="Planned for a later phase">Land deal</button><button disabled title="Planned for a later phase">Vassalage</button>
+          <button data-k="alliance" aria-pressed="${composing.type === 'alliance'}" ${aiId === 'free' ? 'disabled title="A free garrison makes no alliances"' : ''}>Alliance</button>
+          <button data-k="vassal" aria-pressed="${composing.type === 'vassal'}" ${vt.reason ? `disabled title="${esc(vt.reason)}"` : ''}>Vassalage</button>
+          <button disabled title="Planned for later">Land deal</button>
         </div>
-        ${composing.type === 'tribute' ? `<label>Tribute: <b id="amtv">${composing.amount}</b> gold <span class="mute">(limit ${maxT}, ${S.config.tributeMaxPct}% of the defender’s gold)</span><input type="range" id="amt" min="${Math.min(10, maxT)}" max="${Math.max(10, maxT)}" step="5" value="${composing.amount}" ${maxT < 10 ? 'disabled' : ''}></label>` : `<p class="mute" style="margin:0">Neither side may attack the other for ${S.config.truceDays * 24} hours. The challenge ends.</p>`}
+        ${composing.type === 'tribute' ? `<label>Tribute: <b id="amtv">${composing.amount}</b> gold <span class="mute">(limit ${maxT}, ${S.config.tributeMaxPct}% of the defender’s gold)</span><input type="range" id="amt" min="${Math.min(10, maxT)}" max="${Math.max(10, maxT)}" step="5" value="${composing.amount}" ${maxT < 10 ? 'disabled' : ''}></label>`
+          : composing.type === 'truce' ? `<p class="mute" style="margin:0">Neither side may attack the other for ${S.config.truceDays * 24} hours. The challenge ends.</p>`
+          : composing.type === 'alliance' ? '<p class="mute" style="margin:0">A lasting treaty: allies may not attack each other. Breaking it by attacking is treason. The challenge ends.</p>'
+          : `<p class="mute" style="margin:0">${vt.vassal === 'you' ? `You become a vassal of ${esc(ai.name)}: you keep your forts, pay ${S.config.vassalSharePct}% of your income and may not attack them.` : `${esc(ai.name)} becomes your vassal: they keep their forts, pay you ${S.config.vassalSharePct}% of their income and may not attack you.`} The weaker side by rating is always the vassal. The challenge ends.</p>`}
         <div><button class="btn gold sm" id="sendO" ${composing.type === 'tribute' && maxT < 10 ? 'disabled' : ''}>Send offer</button> <span class="mute" style="font-size:14px">${3 - myOffers()} offers left</span></div>
       </div>` : ''}
       ${waiting ? `<p class="mute">${esc(ai.name)} is considering your offer…</p>` : ''}
@@ -418,6 +454,7 @@ function openNegotiation(ch, fresh = false) {
     const amt = box.querySelector('#amt'); if (amt) amt.oninput = () => { composing.amount = +amt.value; $('#amtv').textContent = amt.value; };
     $('#sendO')?.addEventListener('click', () => {
       const o = { type: composing.type, from: 'you', to: aiId, amount: composing.type === 'tribute' ? composing.amount : 0, demand: youAttack && composing.type === 'tribute', payerIsSender: !youAttack, status: 'pending' };
+      if (o.type === 'vassal') { o.vassal = vt.vassal; o.demand = vt.vassal !== 'you'; }
       ch.offers.forEach(x => { if (x.status === 'pending') x.status = 'countered'; });
       ch.offers.push(o); render(); aiRespond(o);
     });
@@ -431,7 +468,7 @@ function openNegotiation(ch, fresh = false) {
   const settle = o => {
     G.applyDeal(S, ch, o);
     closeModal(); refresh();
-    toast(o.type === 'truce' ? `Truce agreed with ${ai.name}.` : `Tribute settled: ${o.amount} gold.`, 'win');
+    toast({ truce: `Truce agreed with ${ai.name}.`, alliance: `You are now allied with ${ai.name}.`, vassal: o.vassal === 'you' ? `You are now a vassal of ${ai.name}.` : `${ai.name} is now your vassal.` }[o.type] || `Tribute settled: ${o.amount} gold.`, 'win');
   };
   const aiRespond = async o => {
     await sleep(1100);
@@ -468,13 +505,6 @@ function openIncoming(ch) {
   if (ch.state === 'scheduled') return openLobby(ch);
   const fresh = !ch.offers.length;
   openNegotiation(ch, fresh);
-}
-
-function openRebellion(fid) {
-  const ruler = S.player.ruler, f = S.forts[fid];
-  const ch = { id: 'c' + S.nextId++, attacker: 'you', defender: ruler, fort: fid, type: 'rebellion', state: 'scheduled', offers: [], day: S.day };
-  S.challenges[ch.id] = ch; f.challenge = ch.id; save();
-  openLobby(ch);
 }
 
 // Common names for time controls: under 15 minutes each is blitz, 15 to 59 is rapid.
@@ -528,10 +558,10 @@ function openLaws(onClose = null) {
 function openLobby(ch) {
   const f = S.forts[ch.fort];
   const box = openModal(`
-    <h2>${ch.type === 'rebellion' ? 'Rebellion at' : 'Battle for'} ${esc(f.name)}</h2>
-    <p class="lead">Played under the Official Rules of Chess. ${tcLabel(S.config.clockMin)}: ${S.config.clockMin} minutes each with no added time. Running out of time loses, unless your opponent cannot checkmate by any series of legal moves. A draw keeps the fort with the defender. Colours are drawn at random.</p>
+    <h2>Battle for ${esc(f.name)}</h2>
+    <p class="lead">Played under the Official Rules of Chess. ${tcLabel(S.config.clockMin)}: ${S.config.clockMin} minutes each with no added time. Running out of time loses, unless your opponent cannot checkmate by any series of legal moves. A draw goes to the defender. Colours are drawn at random.</p>
     ${vsBlock(ch.attacker, ch.defender)}
-    <p>Board: <b>${G.REGIONS[f.region].board}</b>, from the defender’s region. Each side keeps its own pieces.</p>
+    <p>Board: <b>${G.REGIONS[G.battleRegion(S, ch)].board}</b>, the defender’s regional look. Each side keeps its own pieces.</p>
     <div class="actions"><button class="btn gold" id="ready">I’m ready</button></div>
     <p class="mute" id="rdy" aria-live="polite"></p>`, { dismiss: false });
   $('#ready').onclick = async () => {
@@ -571,10 +601,10 @@ function startBattle({ ch = null, practice = null }) {
   if (ch) {
     oppId = ch.attacker === 'you' ? ch.defender : ch.attacker;
     const f = S.forts[ch.fort];
-    theme = f.region; role = ch.attacker === 'you' ? 'attacker' : 'defender';
+    theme = G.battleRegion(S, ch); role = ch.attacker === 'you' ? 'attacker' : 'defender';
     myRegion = S.player.homeland; oppRegion = G.homeRegion(S, oppId) || f.region;
     rating = G.ownerOf(S, oppId).rating;
-    title = `${ch.type === 'rebellion' ? 'Rebellion' : 'Battle'} for ${f.name}`;
+    title = `Battle for ${f.name}`;
   } else {
     oppId = 'practice'; theme = practice.theme; role = 'practice'; myRegion = S?.player.homeland || 'mountains';
     oppRegion = practice.oppRegion; rating = practice.rating; title = 'Practice battle';
@@ -642,10 +672,17 @@ function negCtx() {
   if (B.ch) return { maxT: G.maxTribute(S, B.ch.defender), value: G.fortValue(S.forts[B.ch.fort]), diplomatic: G.ownerOf(S, B.oppId).personality !== 'aggressive' };
   return { maxT: 100, value: 120, diplomatic: true };
 }
+// Who would be the vassal in a vassalage deal this battle, or null when one is not possible.
+function battleVassal() {
+  if (!B.ch) return B.rating > S.player.rating ? 'you' : B.oppId;
+  const vt = G.vassalTerms(S, B.ch.attacker, B.ch.defender);
+  return vt.vassal || null;
+}
 
 function offerLabel(o) {
   const name = o.from === 'you' ? 'You' : opp().name;
-  if (o.type === 'truce') return `${name} ${o.from === 'you' ? 'propose' : 'proposes'} a truce. The battle ends${B.ch?.type === 'rebellion' ? ' and you remain a vassal' : ' and the defender keeps the fort'}.`;
+  if (o.type === 'truce') return `${name} ${o.from === 'you' ? 'propose' : 'proposes'} a truce. The battle ends and the defender keeps the fort.`;
+  if (o.type === 'alliance' || o.type === 'vassal') return dealText(o, name, (a, b) => (o.from === 'you' ? a : b)).replace('The challenge ends.', 'The battle ends.');
   if (o.from === 'you') return attacking() ? `You demand ${o.amount} gold to end the battle.` : `You offer ${o.amount} gold to end the battle.`;
   return attacking() ? `${name} offers ${o.amount} gold to end the battle.` : `${name} demands ${o.amount} gold to end the battle.`;
 }
@@ -660,7 +697,9 @@ function renderOffers() {
   else if (p && p.from === 'you') html += `<div class="pending">${esc(offerLabel(p))}<div class="mute" style="font-size:13px">Waiting for an answer.</div></div>`;
   else if (draftOffer) {
     const maxT = negCtx().maxT;
-    html += `<div class="seg"><button data-dk="tribute" aria-pressed="${draftOffer.type === 'tribute'}" ${maxT < 10 ? 'disabled' : ''}>${attacking() ? 'Demand tribute' : 'Offer tribute'}</button><button data-dk="truce" aria-pressed="${draftOffer.type === 'truce'}">Truce</button></div>
+    const noPact = B.oppId === 'free';
+    html += `<div class="seg"><button data-dk="tribute" aria-pressed="${draftOffer.type === 'tribute'}" ${maxT < 10 ? 'disabled' : ''}>${attacking() ? 'Demand tribute' : 'Offer tribute'}</button><button data-dk="truce" aria-pressed="${draftOffer.type === 'truce'}">Truce</button><button data-dk="alliance" aria-pressed="${draftOffer.type === 'alliance'}" ${noPact ? 'disabled' : ''}>Alliance</button><button data-dk="vassal" aria-pressed="${draftOffer.type === 'vassal'}" ${noPact || !battleVassal() ? 'disabled' : ''}>Vassalage</button></div>
+      ${draftOffer.type === 'vassal' ? `<span class="mute" style="font-size:13px">${battleVassal() === 'you' ? 'You would serve them' : 'They would serve you'}: the weaker side by rating is the vassal.</span>` : ''}
       ${draftOffer.type === 'tribute' ? `<label style="font-size:14px">${draftOffer.amount} gold<input type="range" id="dAmt" min="10" max="${Math.max(10, maxT)}" step="5" value="${draftOffer.amount}"></label>` : ''}
       <div class="row" style="display:flex">${draftOffer.confirm ? `<span style="font-size:14px">Send this offer?</span><button class="btn gold sm" id="dYes">Yes, send</button><button class="btn sm" id="dNo">Cancel</button>` : `<button class="btn gold sm" id="dSend">Send</button><button class="btn sm" id="dNo">Cancel</button>`}</div>`;
   } else html += `<div class="row" style="display:flex"><button class="btn sm" id="oNew" ${left < 1 || B.over ? 'disabled' : ''}>Make an offer</button></div>`;
@@ -675,6 +714,7 @@ function renderOffers() {
   $('#dNo')?.addEventListener('click', () => { draftOffer = null; renderOffers(); });
   $('#dYes')?.addEventListener('click', () => {
     const o = { ...draftOffer, from: 'you', to: B.oppId }; draftOffer = null;
+    if (o.type === 'vassal') o.vassal = battleVassal();
     B.offersLeft.you--; B.pending = o; renderOffers(); aiConsiderOffer(o);
   });
   $('#oMute').onchange = e => { B.muted = e.target.checked; if (B.muted && B.pending?.to === 'you') B.pending = null; renderOffers(); };
@@ -685,7 +725,7 @@ const aiWinP = () => 1 / (1 + Math.pow(10, -B.evalAi / 350));
 // The AI answers an offer. Returns true if the battle ended in a deal.
 function aiDecide(o) {
   if (!B || B.over || B.pending !== o) return false;
-  if (G.aiAccepts({ type: o.type, amount: o.amount, aiIsAttacker: !attacking(), pAi: aiWinP(), ...negCtx() })) { B.pending = null; dealEnd(o); return true; }
+  if (G.aiAccepts({ type: o.type, amount: o.amount, aiIsAttacker: !attacking(), pAi: aiWinP(), aiIsVassal: o.vassal === B.oppId, ...negCtx() })) { B.pending = null; dealEnd(o); return true; }
   B.pending = null; toast(`${opp().name} rejected your offer.`); renderOffers(); return false;
 }
 
@@ -711,7 +751,7 @@ function maybeAiOffer() {
 
 function dealEnd(o) {
   if (B.over) return;
-  const deal = o.type === 'truce' ? { type: 'truce' } : { type: 'tribute', amount: o.amount };
+  const deal = o.type === 'tribute' ? { type: 'tribute', amount: o.amount } : { type: o.type, vassal: o.vassal };
   if (B.ch) G.applyDeal(S, B.ch, deal);
   finishBattle({ deal: o });
 }
@@ -832,7 +872,7 @@ $('#bResign').onclick = () => {
     $('#yesR').onclick = () => { closeModal(); O.endGame(B.online.g, B.ai, 'resignation').catch(e => toast(`Could not resign (${e?.message || e}).`, 'alert')); };
     return;
   }
-  const box = openModal(`<h2>Resign this battle?</h2><p class="lead">${B.role === 'attacker' ? 'The defender keeps the fort.' : B.role === 'defender' ? 'The attacker takes the fort.' : 'The practice game ends.'}</p><div class="actions"><button class="btn ghost" data-k>Keep playing</button><button class="btn red" id="yesR">Resign</button></div>`);
+  const box = openModal(`<h2>Resign this battle?</h2><p class="lead">${B.role === 'attacker' ? (B.oppId === 'free' ? 'The garrison keeps the fort. It costs you nothing but a short wait.' : 'The defender keeps the fort and claims one of yours.') : B.role === 'defender' ? 'The attacker takes the fort.' : 'The practice game ends.'}</p><div class="actions"><button class="btn ghost" data-k>Keep playing</button><button class="btn red" id="yesR">Resign</button></div>`);
   box.querySelector('[data-k]').onclick = closeModal;
   $('#yesR').onclick = () => { closeModal(); finishBattle({ winner: B.ai, reason: 'resignation' }); };
 };
@@ -886,8 +926,8 @@ function finishBattle({ winner = null, reason = '', deal = null }) {
   const f = B.ch ? S.forts[B.ch.fort] : null;
   let title, line, kind;
   if (!B.ch && deal) {
-    title = deal.type === 'truce' ? 'Truce agreed' : 'Deal struck';
-    line = deal.type === 'truce' ? 'Practice game ended with a truce.' : `Practice game ended: the defender paid ${deal.amount} gold. Nothing changes on the map.`;
+    title = { truce: 'Truce agreed', alliance: 'Alliance formed', vassal: 'Vassalage agreed' }[deal.type] || 'Deal struck';
+    line = deal.type === 'tribute' ? `Practice game ended: the defender paid ${deal.amount} gold. Nothing changes on the map.` : `Practice game ended with a ${deal.type === 'vassal' ? 'vassalage' : deal.type} deal. Nothing changes on the map.`;
     return showResult(title, line, null, '');
   }
   if (!B.ch) {
@@ -898,29 +938,31 @@ function finishBattle({ winner = null, reason = '', deal = null }) {
   const before = S.player.rating, ch = B.ch;
   let events = [];
   if (deal) {
-    title = deal.type === 'truce' ? 'Truce agreed' : 'Tribute paid';
-    if (ch.type === 'rebellion') S.player.rebelDay = S.day + 1;
-    line = ch.type === 'rebellion' ? (deal.type === 'truce' ? `The rebellion ends in a truce. You remain a vassal and may rise again on day ${S.player.rebelDay}.` : `${G.nameOf(S, ch.defender)} paid ${deal.amount} gold to end the rebellion. You remain a vassal.`)
-      : deal.type === 'truce' ? `The battle ends. ${f.name} stays with ${G.nameOf(S, ch.defender)}, and neither side may attack the other for ${S.config.truceDays * 24} hours.`
+    const other = G.nameOf(S, ch.attacker === 'you' ? ch.defender : ch.attacker);
+    title = { truce: 'Truce agreed', alliance: 'Alliance formed', vassal: 'Vassalage agreed' }[deal.type] || 'Tribute paid';
+    line = deal.type === 'truce' ? `The battle ends. ${f.name} stays with ${G.nameOf(S, ch.defender)}, and neither side may attack the other for ${S.config.truceDays * 24} hours.`
+      : deal.type === 'alliance' ? `The battle ends. You and ${other} are allies: neither may attack the other.`
+      : deal.type === 'vassal' ? (deal.vassal === 'you' ? `The battle ends. You keep your forts as a vassal of ${other} and pay ${S.config.vassalSharePct}% of your income.` : `The battle ends. ${other} keeps their forts as your vassal and pays you ${S.config.vassalSharePct}% of their income.`)
       : `${G.nameOf(S, ch.defender)} paid ${deal.amount} gold. The battle ends and the attack is cancelled. Ratings are unchanged.`;
     kind = 'deal';
   } else {
     const attColor = B.role === 'attacker' ? B.me : B.ai;
     const result = winner === 'draw' ? 'draw' : winner === attColor ? 'attacker' : 'defender';
+    const noteMark = S.nextId;
     events = G.applyBattle(S, ch, result, reason);
-    const youWon = (result === 'attacker' && ch.attacker === 'you') || (result === 'defender' && ch.defender === 'you');
-    if (ch.type === 'rebellion') {
-      if (result === 'attacker') { G.winIndependence(S); title = 'Independence won'; line = `Your rebellion at ${f.name} succeeded by ${reason}.`; f.owner = 'you'; }
-      else { S.player.rebelDay = S.day + 3; title = 'The rebellion failed'; line = `You remain a vassal. You can try again on day ${S.player.rebelDay}.`; f.owner = 'you'; f.ruler = S.player.ruler; }
-    } else if (result === 'draw') { title = 'Draw'; line = `The battle was drawn (${reason}). ${G.nameOf(S, ch.defender)} keeps ${f.name}.`; }
-    else if (youWon) { title = ch.attacker === 'you' ? `You captured ${f.name}` : `${f.name} holds`; line = ch.attacker === 'you' ? `Victory by ${reason}. The fort and its territory are yours.` : `Victory by ${reason}. You earn ${S.config.defenderReward} gold and a shield until day ${f.shieldUntil}.`; }
-    else { title = ch.attacker === 'you' ? `${f.name} holds` : `You lost ${f.name}`; line = `Defeat by ${reason}.`; }
-    kind = result === 'draw' ? '' : youWon ? 'win' : 'loss';
+    // A draw goes to the defender.
+    const youWon = (result === 'attacker' && ch.attacker === 'you') || (result !== 'attacker' && ch.defender === 'you');
+    if (result === 'draw') title = ch.defender === 'you' ? 'Draw: the fort is yours' : 'Draw: the defender wins';
+    else if (youWon) title = ch.attacker === 'you' ? `You captured ${f.name}` : `${f.name} holds`;
+    else title = ch.attacker === 'you' ? `${f.name} holds` : `You lost ${f.name}`;
+    // The realm's notes from this battle say exactly what changed hands.
+    line = S.notes.filter(n => n.id >= noteMark).reverse().map(n => n.text).join(' ') || `The battle ended by ${reason}.`;
+    kind = youWon ? 'win' : 'loss';
   }
   if (S.tutorialStep < 9) S.tutorialStep = 9;
   const delta = S.player.rating - before;
   save();
-  showResult(title, line, delta, kind, events.find(e => e.type === 'eliminated' && e.who === 'you'));
+  showResult(title, line, delta, kind, events.find(e => e.type === 'drivenOut' && e.who === 'you'));
 }
 
 function showResult(title, line, delta, kind, eliminated) {
@@ -942,16 +984,17 @@ function showResult(title, line, delta, kind, eliminated) {
   }, kind ? 700 : 300);
 }
 
+// Driven out with nothing left: choose another region and start again. Vassalage is never an outcome after a loss.
 function chooseFate(ev) {
+  const lost = G.REGIONS[ev.region].name.toLowerCase();
+  const choices = Object.entries(G.REGIONS).filter(([k]) => k !== ev.region);
   const box = openModal(`
-    <h2>You have lost your last fort</h2>
-    <p class="lead">You keep your profile and rating. Choose your path.</p>
+    <h2>You were driven out of the ${esc(lost)}</h2>
+    <p class="lead">${esc(G.nameOf(S, ev.by))} took your fort. Your profile and rating stay. Choose another region and start again with a humble fort. You can return to the ${esc(lost)} only as the king of another region, to claim your land back.</p>
     <div class="types" style="grid-template-columns:repeat(2,minmax(0,1fr))">
-      <button class="type" id="fEx"><b>Exile</b><span>Restart with a humble fort in another region.</span></button>
-      <button class="type" id="fVa"><b>Vassal</b><span>Serve ${esc(G.nameOf(S, ev.by))}, keep ${esc(S.forts[ev.fort].name)} and pay ${S.config.vassalSharePct}% of your income. Rebel later for independence.</span></button>
+      ${choices.map(([k, r]) => `<button class="type" data-r="${k}"><b>${r.name}</b><span>${r.blurb}</span></button>`).join('')}
     </div>`, { dismiss: false });
-  $('#fEx').onclick = () => { closeModal(); const f = G.playerExile(S); W.buildMap(S); refresh(); select(f.id); };
-  $('#fVa').onclick = () => { closeModal(); G.playerVassal(S, ev.by, ev.fort); refresh(); select(ev.fort); };
+  box.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { closeModal(); const f = G.playerExile(S, b.dataset.r); W.buildMap(S); refresh(); select(f.id); });
 }
 
 // ---------------- online play ----------------
@@ -1344,7 +1387,7 @@ $('#bPractice').onclick = () => {
     <div class="types" style="margin-top:18px">
       <div class="type" aria-pressed="true"><b>Standard battle</b><span>Official Rules of Chess. Ready to play.</span></div>
       <div class="type" style="opacity:.6"><b>Ministers of War</b><span>A Minister piece with Radar, no check, victory by elimination. Full rules still to be attached.</span></div>
-      <div class="type" style="opacity:.6"><b>Coup d’État</b><span>Asymmetric 6×6 board, Loyalists against Revolutionaries. Full rules still to be attached.</span></div>
+      <div class="type" style="opacity:.6"><b>Coup d’État</b><span>On hold. The rebellion battle, Loyalists against Revolutionaries, is kept for later.</span></div>
     </div>
     <div class="actions"><button class="btn gold" id="pGo">Start practice</button></div>`, { wide: true });
   const seg = (id, key, num) => box.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => { P[key] = num ? +b.dataset.v : b.dataset.v; box.querySelectorAll(`#${id} button`).forEach(x => x.setAttribute('aria-pressed', x === b)); });
@@ -1358,9 +1401,11 @@ const CFG_FIELDS = [
   ['truceDays', 'Truce length, days', 'Proposed'], ['tributeMaxPct', 'Tribute limit, % of payer’s gold', 'Proposed'],
   ['vassalSharePct', 'Vassal share, %', 'Proposed'], ['attacksPerDay', 'Attacks per day', 'Open'],
   ['defensesPerDay', 'Defenses per day', 'Open'], ['ratingRange', 'Rating range for attacks', 'Open'],
-  ['seasonDays', 'Season length, days', 'Open'], ['shieldDays', 'Shield after a defense, days', 'Open'],
+  ['guardRetryDays', 'Wait after losing to a garrison, days', 'Proposed'], ['traitorDays', 'Traitor mark, days', 'Proposed'],
+  ['kingDays', 'Days holding most of your region to be crowned', 'Proposed'], ['shieldDays', 'Shield after a defense, days', 'Open'],
   ['defenderReward', 'Reward for a defense, gold', 'Open'], ['incomePerFort', 'Income per fort per day', 'Open'],
-  ['baseIncome', 'Base income per day', 'Open'], ['rebelAfterDays', 'Days before a vassal may rebel', 'Open'],
+  ['baseIncome', 'Base income per day', 'Open'],
+  ...(G.FEATURES.seasons ? [['seasonDays', 'Season length, days', 'Open']] : []),
 ];
 $('#bRules').onclick = () => {
   const box = openModal(`<h2>Rules settings</h2>

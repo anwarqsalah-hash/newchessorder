@@ -1,5 +1,11 @@
 // New Chess Order — world, rules and AI lords. Pure logic, no DOM.
 
+// Rules: "New Chess Order Rules", December 13, 2026. Each fort stands in for a tile until the tile and district map exists,
+// so "more than half of a region's districts" is read as more than half of the region's forts.
+
+// Features the Dec 13 rules list under "Planned for later". The code stays so they can be switched back on.
+export const FEATURES = { seasons: false, upgrades: false, standings: false };
+
 // Numbers the design document marks [Proposed] or [Open] live here so the owner can change them in the Rules panel.
 export const DEFAULT_CONFIG = {
   level: 'intermediate',  // opponent strength: beginner, intermediate or advanced
@@ -16,7 +22,9 @@ export const DEFAULT_CONFIG = {
   tributeMaxPct: 60,      // [Proposed] tribute cannot exceed this share of the payer's gold
   midgameOffers: 3,       // [Proposed] offers per player per battle
   vassalSharePct: 30,     // [Proposed] share a vassal pays its ruler
-  rebelAfterDays: 2,      // [Open] when a vassal may rebel
+  guardRetryDays: 1,      // [Proposed] wait after losing to a neutral AI guard before trying that fort again
+  traitorDays: 14,        // [Proposed] how long the traitor mark lasts
+  kingDays: 7,            // [Proposed] days holding more than half of the home region to be crowned its king
   upgradeCosts: [40, 90, 160],
 };
 
@@ -59,6 +67,15 @@ const newGarrison = () => ({ ...FREE, gold: 40, personality: 'diplomatic', attac
 export function upgradeSave(s) {
   if (!s.free) s.free = newGarrison();
   if (!s.config.level) s.config.level = 'intermediate';
+  for (const [k, v] of Object.entries(DEFAULT_CONFIG)) if (s.config[k] == null) s.config[k] = v;
+  s.alliances ||= []; s.kings ||= {}; s.crownWatch ||= {};
+  const p = s.player;
+  p.betrayals ||= 0; p.traitorUntil ||= 0;
+  for (const L of Object.values(s.lords)) { L.betrayals ||= 0; L.traitorUntil ||= 0; }
+  // Coup d'État rebellions are on hold: close any that were open in an older save.
+  for (const ch of Object.values(s.challenges)) if (ch.type === 'rebellion' && ['negotiating', 'scheduled'].includes(ch.state)) closeChallenge(s, ch, 'cancelled');
+  for (const f of Object.values(s.forts)) f.retry ||= {};
+  for (const id of ['you', ...Object.keys(s.lords)]) homeFortOf(s, id);
   return s;
 }
 
@@ -70,7 +87,7 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 export function buildForts() {
   const forts = {};
   for (const [id, name, region, x, z, capital] of FORTS)
-    forts[id] = { id, name, region, x, z, capital: !!capital, owner: 'free', level: 1, shieldUntil: 0, neighbors: [], challenge: null, ruler: null };
+    forts[id] = { id, name, region, x, z, capital: !!capital, owner: 'free', level: 1, shieldUntil: 0, neighbors: [], challenge: null, ruler: null, retry: {} };
   linkNeighbors(forts);
   return forts;
 }
@@ -95,7 +112,8 @@ export function newWorld(profile, config = DEFAULT_CONFIG, prev = null) {
   const lords = {};
   for (const [id, name, region, color, rating, personality, owned] of LORDS) {
     const old = prev?.lords?.[id];
-    lords[id] = { id, name, region, color, rating: old ? old.rating : rating, personality, gold: 80, attacksToday: 0, defensesToday: 0, exiled: false };
+    lords[id] = { id, name, region, color, rating: old ? old.rating : rating, personality, gold: 80, attacksToday: 0, defensesToday: 0, exiled: false,
+      ruler: null, home: owned[0], betrayals: old?.betrayals || 0, traitorUntil: 0 };
     owned.forEach(f => { forts[f].owner = id; forts[f].level = forts[f].capital ? 3 : 2; });
   }
   const start = forts[START_FORT[profile.homeland]];
@@ -103,15 +121,18 @@ export function newWorld(profile, config = DEFAULT_CONFIG, prev = null) {
   return {
     v: 1, day: 1, season: prev ? prev.season + 1 : 1, history: prev ? prev.history : [],
     config: { ...config },
-    player: { id: 'you', name: profile.name, emblem: profile.emblem, color: profile.color, homeland: profile.homeland,
-      rating: prev ? prev.player.rating : 1200, gold: 60, attacksToday: 0, defensesToday: 0, status: 'free', ruler: null, rebelDay: 0,
+    player: { id: 'you', name: profile.name, emblem: profile.emblem, color: profile.color, homeland: profile.homeland, home: start.id,
+      rating: prev ? prev.player.rating : 1200, gold: 60, attacksToday: 0, defensesToday: 0, status: 'free', ruler: null,
+      betrayals: prev?.player.betrayals || 0, traitorUntil: 0, exiledFrom: null,
       record: prev ? prev.player.record : { w: 0, l: 0, d: 0 } },
-    lords, forts, free: newGarrison(), truces: [], challenges: {}, notes: [], nextId: 1, tutorialStep: prev ? 9 : 0,
+    lords, forts, free: newGarrison(), truces: [], alliances: [], kings: {}, crownWatch: {}, challenges: {}, notes: [], nextId: 1, tutorialStep: prev ? 9 : 0,
   };
 }
 
 export const ownerOf = (s, id) => (id === 'you' ? s.player : id === 'free' ? (s.free || FREE) : s.lords[id]);
 export const nameOf = (s, id) => (id === 'you' ? 'You' : ownerOf(s, id).name);
+// The same name in the middle of a sentence.
+export const refOf = (s, id) => (id === 'you' ? 'you' : ownerOf(s, id).name);
 export const colorFor = (s, id) => ownerOf(s, id).color;
 export const fortsOf = (s, id) => Object.values(s.forts).filter(f => f.owner === id);
 export const winProb = (ra, rb) => 1 / (1 + Math.pow(10, (rb - ra) / 400));
@@ -121,35 +142,82 @@ export const homeRegion = (s, id) => (id === 'you' ? s.player.homeland : id === 
 export function truceBetween(s, a, b) {
   return s.truces.find(t => ((t.a === a && t.b === b) || (t.a === b && t.b === a)) && t.until > s.day);
 }
+export const allianceBetween = (s, a, b) => (s.alliances || []).find(t => (t.a === a && t.b === b) || (t.a === b && t.b === a));
+export const rulerOf = (s, id) => (id === 'free' ? null : ownerOf(s, id).ruler || null);
+
+// Any treaty that attacking would break: a truce, an alliance or vassalage either way.
+export function treatyBetween(s, a, b) {
+  if (a === 'free' || b === 'free') return null;
+  if (allianceBetween(s, a, b)) return { type: 'alliance' };
+  if (rulerOf(s, a) === b || rulerOf(s, b) === a) return { type: 'vassal' };
+  const t = truceBetween(s, a, b); if (t) return { type: 'truce', until: t.until };
+  return null;
+}
+export const isTraitor = (s, id) => id !== 'free' && ownerOf(s, id).traitorUntil > s.day;
+export const kingOf = (s, region) => s.kings?.[region] || null;
+// A king is king of the region they live in.
+export const isKing = (s, id) => id !== 'free' && kingOf(s, homeRegion(s, id)) === id;
+
+// The fort a side lives in. Its other forts in that region are the fort's territory.
+export function homeFortOf(s, id) {
+  if (id === 'free') return null;
+  const o = ownerOf(s, id);
+  let f = o.home && s.forts[o.home];
+  if (f && f.owner === id) return f;
+  const mine = fortsOf(s, id), reg = homeRegion(s, id);
+  f = mine.find(x => x.region === reg && x.capital) || mine.find(x => x.region === reg) || mine[0] || null;
+  o.home = f ? f.id : null;
+  if (f && f.region !== reg) { if (id === 'you') s.player.homeland = f.region; else o.region = f.region; }
+  return f;
+}
+
+// The board look of a battle: the defender's region (a free garrison fights on its fort's board).
+export const battleRegion = (s, ch) => homeRegion(s, ch.defender) || s.forts[ch.fort].region;
 
 export function note(s, text, kind = 'info', ref = null) {
   s.notes.unshift({ id: s.nextId++, day: s.day, text, kind, ref, read: false });
   if (s.notes.length > 60) s.notes.length = 60;
 }
 
-// Can `att` challenge `fortId` right now? Returns {ok, reason}
+// Can `att` challenge `fortId` right now? Returns {ok, reason}, plus `treason` when the attack would break a treaty.
+// Treason is allowed (Dec 13 rules): nothing stops it, but the attacker is marked as a traitor.
 export function canChallenge(s, att, fortId) {
   const f = s.forts[fortId], c = s.config;
   if (!f) return { ok: false, reason: 'Unknown fort.' };
   if (f.owner === att) return { ok: false, reason: 'You already hold this fort.' };
-  if (att === 'you' && s.player.status === 'vassal' && f.owner === s.player.ruler) return { ok: false, reason: 'A vassal cannot attack its ruler. Start a rebellion instead.' };
   const mine = fortsOf(s, att);
   if (!mine.some(m => m.neighbors.includes(fortId))) return { ok: false, reason: 'This fort does not border your territory.' };
+  const home = homeRegion(s, att);
+  if (f.region !== home && !isKing(s, att)) return { ok: false, reason: `Only a king may attack outside their own region. Become king of the ${REGIONS[home].name.toLowerCase()} first.` };
   if (f.challenge) return { ok: false, reason: 'This fort already has an active challenge.' };
   if (f.shieldUntil > s.day) return { ok: false, reason: `Shielded until day ${f.shieldUntil}.` };
-  const tr = truceBetween(s, att, f.owner);
-  if (tr) return { ok: false, reason: `Truce in force until day ${tr.until}.` };
+  if (f.owner === 'free' && (f.retry?.[att] || 0) > s.day) return { ok: false, reason: `You lost to this garrison. You can try again on day ${f.retry[att]}.` };
   const a = ownerOf(s, att), d = ownerOf(s, f.owner);
   if (a.attacksToday >= c.attacksPerDay) return { ok: false, reason: `Daily attack limit reached (${c.attacksPerDay}).` };
   if (f.owner !== 'free') {
     if (d.defensesToday >= c.defensesPerDay) return { ok: false, reason: `${d.name} has defended ${c.defensesPerDay} times today.` };
     if (Math.abs(a.rating - d.rating) > c.ratingRange) return { ok: false, reason: `Rating gap is over ${c.ratingRange}.` };
   }
-  return { ok: true };
+  const treason = treatyBetween(s, att, f.owner);
+  return treason ? { ok: true, treason } : { ok: true };
+}
+
+// Breaking a treaty by attacking: the treaty ends and the attacker carries the traitor mark.
+function commitTreason(s, att, victim, treaty) {
+  s.alliances = (s.alliances || []).filter(t => !((t.a === att && t.b === victim) || (t.a === victim && t.b === att)));
+  s.truces = s.truces.filter(t => !((t.a === att && t.b === victim) || (t.a === victim && t.b === att)));
+  if (rulerOf(s, att) === victim) setFree(s, att);
+  if (rulerOf(s, victim) === att) setFree(s, victim);
+  const o = ownerOf(s, att);
+  o.traitorUntil = s.day + s.config.traitorDays; o.betrayals = (o.betrayals || 0) + 1;
+  const what = { alliance: 'their alliance', vassal: 'their vassalage', truce: 'their truce' }[treaty.type];
+  note(s, `Treason: ${nameOf(s, att)} broke ${what} with ${nameOf(s, victim)} by attacking. Marked as a traitor until day ${o.traitorUntil}.`, 'alert');
 }
 
 export function openChallenge(s, att, fortId, type = 'standard') {
   const f = s.forts[fortId];
+  const treaty = treatyBetween(s, att, f.owner);
+  if (treaty) commitTreason(s, att, f.owner, treaty);
   const ch = { id: 'c' + s.nextId++, attacker: att, defender: f.owner, fort: fortId, type, state: 'negotiating', offers: [], day: s.day, deadline: s.day + 1 };
   s.challenges[ch.id] = ch; f.challenge = ch.id;
   ownerOf(s, att).attacksToday++;
@@ -166,19 +234,31 @@ export const maxTribute = (s, payer) => Math.floor(ownerOf(s, payer).gold * s.co
 
 // Would an AI side accept? aiIsAttacker: the AI started the challenge. pAi: its chance to win (0..1).
 // value: what the fort is worth. maxT: the most the defender may pay.
-export function aiAccepts({ type, amount = 0, aiIsAttacker, pAi, value, maxT, diplomatic }) {
+// aiIsVassal: for a vassalage offer, true when the AI would be the vassal.
+export function aiAccepts({ type, amount = 0, aiIsAttacker, pAi, value, maxT, diplomatic, aiIsVassal = false }) {
   if (type === 'tribute') {
     if (aiIsAttacker) return amount >= Math.round(pAi * value * (diplomatic ? 0.5 : 0.8));       // paid to leave
     return amount <= maxT && amount <= (1 - pAi) * value * (diplomatic ? 1 : 0.7);               // pays to keep its fort
   }
   if (type === 'truce') return pAi < (diplomatic ? 0.6 : 0.42);
+  if (type === 'alliance') return pAi < (diplomatic ? 0.55 : 0.35);
+  if (type === 'vassal') return aiIsVassal ? pAi < (diplomatic ? 0.3 : 0.2) : (diplomatic || pAi < 0.75);
   return false;
 }
 
-// Offer: {type:'tribute'|'truce', from, to, amount}. Tribute is always paid by the defender to the attacker.
+// Vassalage: the weaker side (lower rating) serves the stronger. Returns {vassal, ruler} or {reason} when not possible.
+export function vassalTerms(s, a, b) {
+  if (a === 'free' || b === 'free') return { reason: 'A free garrison takes no vassals and serves no one.' };
+  const A = ownerOf(s, a), B = ownerOf(s, b);
+  const [vassal, ruler] = A.rating <= B.rating ? [a, b] : [b, a];
+  if (rulerOf(s, vassal)) return { reason: `${nameOf(s, vassal)} already serves ${nameOf(s, rulerOf(s, vassal))}.` };
+  return { vassal, ruler };
+}
+
+// Offer: {type:'tribute'|'truce'|'alliance'|'vassal', from, to, amount, vassal}. Tribute is always paid by the defender to the attacker.
 export function aiWouldAccept(s, ch, offer, pAi) {
   const ai = offer.to, lord = ownerOf(s, ai);
-  return aiAccepts({ type: offer.type, amount: offer.amount, aiIsAttacker: ai === ch.attacker, pAi,
+  return aiAccepts({ type: offer.type, amount: offer.amount, aiIsAttacker: ai === ch.attacker, pAi, aiIsVassal: offer.vassal === ai,
     value: fortValue(s.forts[ch.fort]), maxT: maxTribute(s, ch.defender), diplomatic: lord.personality !== 'aggressive' });
 }
 
@@ -186,18 +266,34 @@ export function aiWouldAccept(s, ch, offer, pAi) {
 export function aiOpeningOffer(s, ch, ai, pAi) {
   const f = s.forts[ch.fort], v = fortValue(f), lord = ownerOf(s, ai);
   const diplomatic = lord.personality === 'diplomatic';
+  const vt = vassalTerms(s, ch.attacker, ch.defender);
   if (ai === ch.defender) {
     if (pAi < 0.45) {
       const amt = Math.min(maxTribute(s, ai), Math.round((1 - pAi) * v * 0.5));
       if (amt >= 10) return { type: 'tribute', from: ai, to: ch.attacker, amount: amt };
+      // Too poor to pay: a weak lord offers to serve instead.
+      if (pAi < 0.3 && vt.vassal === ai) return { type: 'vassal', from: ai, to: ch.attacker, vassal: ai };
     }
-    if (diplomatic && pAi < 0.6) return { type: 'truce', from: ai, to: ch.attacker };
+    if (diplomatic && pAi < 0.6) return { type: Math.random() < 0.5 ? 'alliance' : 'truce', from: ai, to: ch.attacker };
     return null;
   }
-  // AI attacker demands tribute from the defender
+  // AI attacker demands tribute from the defender, or vassalage from a defender who cannot pay.
   const amt = Math.min(maxTribute(s, ch.defender), Math.round(pAi * v * 0.7));
   if (amt >= 10) return { type: 'tribute', from: ai, to: ch.defender, amount: amt, demand: true };
+  if (pAi > 0.6 && vt.vassal === ch.defender) return { type: 'vassal', from: ai, to: ch.defender, vassal: ch.defender, demand: true };
   return null;
+}
+
+// Vassalage is a negotiation deal only, never an outcome after a loss. A vassal keeps its forts,
+// pays a share of its income to its ruler and may not attack it (doing so is treason).
+export function setVassal(s, vassal, ruler) {
+  if (vassal === 'you') { s.player.status = 'vassal'; s.player.ruler = ruler; } else s.lords[vassal].ruler = ruler;
+  for (const f of fortsOf(s, vassal)) f.ruler = ruler;
+}
+function setFree(s, id) {
+  if (id === 'free') return;
+  if (id === 'you') { s.player.status = 'free'; s.player.ruler = null; } else s.lords[id].ruler = null;
+  for (const f of fortsOf(s, id)) f.ruler = null;
 }
 
 export function applyDeal(s, ch, offer) {
@@ -212,6 +308,13 @@ export function applyDeal(s, ch, offer) {
   } else if (offer.type === 'truce') {
     s.truces.push({ a: ch.attacker, b: ch.defender, until: s.day + s.config.truceDays });
     note(s, `${nameOf(s, ch.attacker)} and ${nameOf(s, ch.defender)} agreed a truce until day ${s.day + s.config.truceDays}.`, 'deal', ch.fort);
+  } else if (offer.type === 'alliance') {
+    if (!allianceBetween(s, ch.attacker, ch.defender)) s.alliances.push({ a: ch.attacker, b: ch.defender, day: s.day });
+    note(s, `${nameOf(s, ch.attacker)} and ${nameOf(s, ch.defender)} formed an alliance. Allies may not attack each other.`, 'deal', ch.fort);
+  } else if (offer.type === 'vassal') {
+    const ruler = offer.vassal === ch.attacker ? ch.defender : ch.attacker;
+    setVassal(s, offer.vassal, ruler);
+    note(s, `${nameOf(s, offer.vassal)} became a vassal of ${nameOf(s, ruler)} and pays ${s.config.vassalSharePct}% of their income.`, 'deal', ch.fort);
   }
   closeChallenge(s, ch, 'settled');
 }
@@ -227,69 +330,125 @@ function elo(s, a, b, scoreA) {
   B.rating = Math.round(B.rating + 24 * ((1 - scoreA) - (1 - e)));
 }
 
+function takeFort(s, f, owner) {
+  f.owner = owner; f.shieldUntil = 0; f.ruler = rulerOf(s, owner); f.retry = {};
+}
+
+// The attacker's fort a winning defender claims: one bordering the contested fort, not the attacker's home if it can be helped.
+function claimTarget(s, att, f) {
+  const home = homeFortOf(s, att);
+  const near = fortsOf(s, att).filter(x => x.neighbors.includes(f.id))
+    .sort((a, b) => (a === home) - (b === home) || Math.hypot(a.x - f.x, a.z - f.z) - Math.hypot(b.x - f.x, b.z - f.z));
+  return near[0] || null;
+}
+
 // result: 'attacker' | 'defender' | 'draw'. Applied exactly once per challenge.
+// Dec 13 rules: the attacker takes the fort (and, for a home fort, its territory); the defender keeps the fort and claims
+// the attacker's fort; a draw goes to the defender; losing to a neutral AI guard costs nothing but a short wait.
 export function applyBattle(s, ch, result, reason = '') {
   if (ch.state === 'completed') return [];
   const f = s.forts[ch.fort], A = ch.attacker, D = ch.defender, events = [];
-  elo(s, A, D, result === 'attacker' ? 1 : result === 'draw' ? 0.5 : 0);
+  // Losing to a neutral AI guard costs nothing, rating included; beating one still counts.
+  if (!(D === 'free' && result !== 'attacker')) elo(s, A, D, result === 'attacker' ? 1 : result === 'draw' ? 0.5 : 0);
   for (const [who, sc] of [[A, result === 'attacker'], [D, result === 'defender']]) if (who === 'you') {
     const r = s.player.record; if (result === 'draw') r.d++; else if (sc) r.w++; else r.l++;
   }
   const why = reason ? ` (${reason})` : '';
+  const kind = winner => (winner === 'you' ? 'win' : (A === 'you' || D === 'you') ? 'loss' : 'war');
   if (result === 'attacker') {
-    f.owner = A; f.shieldUntil = 0; f.ruler = null; f.level = Math.max(1, f.level - 1);
-    note(s, `${nameOf(s, A)} captured ${f.name} from ${nameOf(s, D)}${why}.`, A === 'you' ? 'win' : D === 'you' ? 'loss' : 'war', f.id);
-    if (D !== 'free' && !fortsOf(s, D).length) events.push({ type: 'eliminated', who: D, by: A, fort: f.id });
-  } else if (result === 'defender') {
-    const d = ownerOf(s, D);
-    if (D !== 'free') d.gold += s.config.defenderReward;
-    f.shieldUntil = s.day + s.config.shieldDays;
-    note(s, `${nameOf(s, D)} held ${f.name} against ${nameOf(s, A)}${why}. Shield until day ${f.shieldUntil}.`, D === 'you' ? 'win' : A === 'you' ? 'loss' : 'war', f.id);
+    const lostHome = D !== 'free' && homeFortOf(s, D)?.id === f.id;
+    const taken = lostHome ? fortsOf(s, D).filter(x => x.region === f.region) : [f];
+    for (const x of taken) takeFort(s, x, A);
+    f.level = Math.max(1, f.level - 1);
+    const extra = taken.length > 1 ? ` and its territory (${taken.length - 1} more ${taken.length === 2 ? 'fort' : 'forts'})` : '';
+    note(s, `${nameOf(s, A)} captured ${f.name}${extra} from ${refOf(s, D)}${why}.`, kind(A), f.id);
+    if (lostHome) driveOut(s, D, f.region, A, events);
   } else {
-    note(s, `${f.name}: draw between ${nameOf(s, A)} and ${nameOf(s, D)}${why}. The defender keeps the fort.`, 'war', f.id);
+    const lead = result === 'draw'
+      ? `${f.name}: the battle between ${refOf(s, A)} and ${refOf(s, D)} was drawn${why}, and a draw goes to the defender`
+      : `${nameOf(s, D)} held ${f.name} against ${refOf(s, A)}${why}`;
+    if (D === 'free') {
+      f.retry = { ...(f.retry || {}), [A]: s.day + s.config.guardRetryDays };
+      note(s, `${lead}. Losing to a garrison costs nothing: ${refOf(s, A)} may try again on day ${f.retry[A]}.`, kind(D), f.id);
+    } else {
+      ownerOf(s, D).gold += s.config.defenderReward;
+      f.shieldUntil = s.day + s.config.shieldDays;
+      const claim = claimTarget(s, A, f);
+      if (claim) {
+        takeFort(s, claim, D);
+        note(s, `${lead}, and claimed ${nameOf(s, A) === 'You' ? 'your' : nameOf(s, A) + '’s'} fort ${claim.name}.`, kind(D), claim.id);
+        if (!fortsOf(s, A).length) driveOut(s, A, claim.region, D, events);
+        else homeFortOf(s, A);
+      } else note(s, `${lead}.`, kind(D), f.id);
+    }
   }
   closeChallenge(s, ch, 'completed');
-  for (const e of events) if (e.who !== 'you') exileLord(s, e.who);
   return events;
 }
 
-// An AI lord who loses its last fort restarts with a humble fort in another region, if one is free.
-function exileLord(s, id) {
+// Losing your home fort in defense drives you out of that region. Account, profile and rating stay.
+// A side that still holds forts elsewhere moves there; one with nothing left starts again in another region.
+function driveOut(s, id, region, by, events) {
+  const rest = fortsOf(s, id);
+  if (id === 'you') {
+    s.player.exiledFrom = region;
+    if (rest.length) { const h = homeFortOf(s, 'you'); note(s, `You were driven out of the ${REGIONS[region].name.toLowerCase()}. You now live at ${h.name}.`, 'loss', h.id); }
+    else events.push({ type: 'drivenOut', who: 'you', by, region });
+    return;
+  }
   const L = s.lords[id];
-  const spot = Object.values(s.forts).find(f => f.owner === 'free' && f.region !== L.region && !f.challenge);
-  if (spot) { spot.owner = id; spot.level = 0; L.region = spot.region; note(s, `${L.name} went into exile and now holds ${spot.name}.`, 'war', spot.id); }
-  else { L.exiled = true; note(s, `${L.name} was driven from the map until next season.`, 'war'); }
+  if (rest.length) { const h = homeFortOf(s, id); note(s, `${L.name} was driven out of the ${REGIONS[region].name.toLowerCase()} and now lives at ${h.name}.`, 'war', h.id); }
+  else exileLord(s, id, region);
 }
 
-export function playerExile(s) {
-  const p = s.player, other = Object.keys(REGIONS).filter(r => r !== p.homeland);
-  let spot = Object.values(s.forts).find(f => f.owner === 'free' && other.includes(f.region) && !f.challenge);
+// An AI lord with no fort restarts with a humble fort in another region, if one is free.
+function exileLord(s, id, fromRegion = null) {
+  const L = s.lords[id];
+  const spot = Object.values(s.forts).find(f => f.owner === 'free' && f.region !== (fromRegion || L.region) && !f.challenge);
+  if (spot) { takeFort(s, spot, id); spot.level = 0; L.region = spot.region; L.home = spot.id; L.exiled = false; note(s, `${L.name} went into exile and now holds ${spot.name}.`, 'war', spot.id); }
+  else if (!L.exiled) { L.exiled = true; note(s, `${L.name} was driven from the map and waits for a free fort.`, 'war'); }
+}
+
+// The player, driven out with nothing left, chooses another region and starts again with a humble fort there.
+export function playerExile(s, region) {
+  const p = s.player;
+  let spot = Object.values(s.forts).find(f => f.owner === 'free' && f.region === region && !f.challenge);
   if (!spot) { // add a fort so the player always has one
-    const region = other[0], base = Object.values(s.forts).filter(f => f.region === region);
+    const base = Object.values(s.forts).filter(f => f.region === region);
     const c = base.reduce((a, f) => ({ x: a.x + f.x / base.length, z: a.z + f.z / base.length }), { x: 0, z: 0 });
     const id = 'new' + s.nextId++;
-    spot = s.forts[id] = { id, name: 'Exile Camp', region, x: c.x + 4, z: c.z + 4, capital: false, owner: 'free', level: 0, shieldUntil: 0, neighbors: [], challenge: null, ruler: null };
+    spot = s.forts[id] = { id, name: 'Exile Camp', region, x: c.x + 4, z: c.z + 4, capital: false, owner: 'free', level: 0, shieldUntil: 0, neighbors: [], challenge: null, ruler: null, retry: {} };
     linkNeighbors(s.forts);
   }
-  spot.owner = 'you'; spot.level = 0; spot.shieldUntil = s.day + s.config.shieldDays;
-  p.homeland = spot.region; p.status = 'free'; p.ruler = null;
-  note(s, `You went into exile and raised your banner over ${spot.name}.`, 'info', spot.id);
+  takeFort(s, spot, 'you'); spot.level = 0; spot.shieldUntil = s.day + s.config.shieldDays;
+  p.homeland = spot.region; p.home = spot.id;
+  note(s, `You started again in the ${REGIONS[region].name.toLowerCase()} and raised your banner over ${spot.name}.`, 'info', spot.id);
   return spot;
 }
 
-export function playerVassal(s, ruler, fortId) {
-  const f = s.forts[fortId], p = s.player;
-  f.owner = 'you'; f.ruler = ruler; f.shieldUntil = s.day + s.config.shieldDays;
-  p.status = 'vassal'; p.ruler = ruler; p.rebelDay = s.day + s.config.rebelAfterDays;
-  note(s, `You now hold ${f.name} as a vassal of ${nameOf(s, ruler)} and pay ${s.config.vassalSharePct}% of your income.`, 'info', f.id);
+// Kings: a side that holds more than half of its own region's forts for kingDays days in a row is crowned.
+// The title is lost on holding half or fewer. (Losing it through a Coup d'État is on hold.)
+function updateKings(s) {
+  for (const region of Object.keys(REGIONS)) {
+    const all = Object.values(s.forts).filter(f => f.region === region), half = all.length / 2;
+    const count = id => all.filter(f => f.owner === id).length;
+    const king = kingOf(s, region);
+    if (king && (count(king) <= half || homeRegion(s, king) !== region)) {
+      delete s.kings[region];
+      note(s, `${nameOf(s, king)} ${king === 'you' ? 'are' : 'is'} no longer king of the ${REGIONS[region].name.toLowerCase()}.`, king === 'you' ? 'loss' : 'war');
+    }
+    const top = ['you', ...Object.keys(s.lords)].find(id => count(id) > half && homeRegion(s, id) === region);
+    if (!top || top === kingOf(s, region)) { delete s.crownWatch[region]; continue; }
+    const w = s.crownWatch[region];
+    if (!w || w.id !== top) { s.crownWatch[region] = { id: top, since: s.day }; continue; }
+    if (s.day - w.since >= s.config.kingDays) {
+      s.kings[region] = top; delete s.crownWatch[region];
+      note(s, `${nameOf(s, top)} ${top === 'you' ? 'are' : 'is'} now king of the ${REGIONS[region].name.toLowerCase()}${top === 'you' ? ' and may attack forts in other regions' : ''}.`, top === 'you' ? 'win' : 'war');
+    }
+  }
 }
-
-export function winIndependence(s) {
-  const p = s.player;
-  for (const f of fortsOf(s, 'you')) f.ruler = null;
-  note(s, `You won your independence from ${nameOf(s, p.ruler)}.`, 'win');
-  p.status = 'free'; p.ruler = null;
-}
+// Days until `id` is crowned in its region, or null if it is not on course.
+export const daysToCrown = (s, id) => { const w = s.crownWatch?.[homeRegion(s, id)]; return w && w.id === id ? Math.max(0, w.since + s.config.kingDays - s.day) : null; };
 
 export function standings(s) {
   const ids = ['you', ...Object.keys(s.lords)];
@@ -300,6 +459,7 @@ export function standings(s) {
 }
 
 export function upgradeFort(s, fortId) {
+  if (!FEATURES.upgrades) return false;
   const f = s.forts[fortId], cost = s.config.upgradeCosts[f.level];
   if (f.owner !== 'you' || cost == null || s.player.gold < cost) return false;
   s.player.gold -= cost; f.level++;
@@ -329,15 +489,14 @@ export function endDay(s) {
     const n = fortsOf(s, id).length;
     if (!n) continue;
     let inc = c.baseIncome + c.incomePerFort * n;
-    if (id === 'you' && s.player.status === 'vassal') {
-      const share = Math.round(inc * c.vassalSharePct / 100); inc -= share;
-      s.lords[s.player.ruler] && (s.lords[s.player.ruler].gold += share);
-    }
+    const ruler = rulerOf(s, id);
+    if (ruler) { const share = Math.round(inc * c.vassalSharePct / 100); inc -= share; ownerOf(s, ruler).gold += share; }
     o.gold += inc;
   }
   s.truces = s.truces.filter(t => t.until > s.day);
   if (s.free) s.free.gold += 8;
   for (const ch of Object.values(s.challenges)) if (['negotiating', 'scheduled'].includes(ch.state) && ch.attacker !== 'you' && ch.defender !== 'you') closeChallenge(s, ch, 'expired');
+  for (const L of Object.values(s.lords)) if (L.exiled) exileLord(s, L.id);
 
   let incoming = null;
   const lords = Object.values(s.lords).filter(l => !l.exiled).sort(() => rnd() - 0.5);
@@ -346,7 +505,9 @@ export function endDay(s) {
     if (rnd() > (L.personality === 'aggressive' ? 0.5 : 0.25) * pace) continue;
     const targets = new Set();
     for (const f of fortsOf(s, L.id)) for (const n of f.neighbors) targets.add(n);
-    const ok = [...targets].filter(id => canChallenge(s, L.id, id).ok && !(id && s.forts[id].owner === 'you' && (incoming || s.tutorialStep < 9)));
+    // AI lords keep their treaties: they never commit treason.
+    const ok = [...targets].filter(id => { const r = canChallenge(s, L.id, id); return r.ok && !r.treason; })
+      .filter(id => !(s.forts[id].owner === 'you' && (incoming || s.tutorialStep < 9)));
     if (!ok.length) continue;
     ok.sort((a, b) => scoreTarget(s, L, b) - scoreTarget(s, L, a));
     const fid = ok[0], target = s.forts[fid];
@@ -354,7 +515,8 @@ export function endDay(s) {
     if (target.owner === 'you') { incoming = ch; note(s, `${L.name} challenges you for ${target.name}.`, 'alert', fid); }
     else resolveAI(s, ch);
   }
-  for (const L of Object.values(s.lords)) if (L.gold > 120 && rnd() < 0.3) { const f = fortsOf(s, L.id).find(x => x.level < 3); if (f) { f.level++; L.gold -= 60; } }
+  if (FEATURES.upgrades) for (const L of Object.values(s.lords)) if (L.gold > 120 && rnd() < 0.3) { const f = fortsOf(s, L.id).find(x => x.level < 3); if (f) { f.level++; L.gold -= 60; } }
+  updateKings(s);
   return incoming;
 }
 
@@ -364,6 +526,7 @@ function scoreTarget(s, L, fid) {
 }
 
 export function seasonOver(s) {
+  if (!FEATURES.seasons) return false;
   const total = Object.keys(s.forts).length;
   const st = standings(s);
   return s.day > s.config.seasonDays || st[0].forts === total;
