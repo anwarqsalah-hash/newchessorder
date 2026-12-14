@@ -257,7 +257,8 @@ function startGame(state, fresh = false) {
   refresh();
   const home = G.fortsOf(S, 'you')[0];
   if (home) { W.flyTo(home, 46); select(home.id); }
-  if (fresh) toast(t('welcome', { f: home.name }), 'win');
+  if (fresh && home) toast(t('welcome', { f: home.name }), 'win');
+  if (fortless()) return setTimeout(() => chooseFate(), 400);
   for (const ch of Object.values(S.challenges)) if (['negotiating', 'scheduled'].includes(ch.state) && ch.defender === 'you') setTimeout(() => openIncoming(ch), 600);
 }
 
@@ -373,6 +374,12 @@ function renderDock() {
   const p = S.player, pend = pendingForPlayer();
   const left = S.config.attacksPerDay - p.attacksToday;
   let hint;
+  if (fortless()) {
+    $('#hint').innerHTML = 'You hold no fort, so there is no income and nothing to attack. <b>Choose a region</b> to start again.';
+    $('#dockActs').innerHTML = '<button class="btn gold" id="dFate">Choose a region</button>';
+    $('#dFate').onclick = () => chooseFate();
+    return;
+  }
   if (S.tutorialStep === 0) hint = 'This is your humble fort. <b>Dashed roads</b> show which forts border yours. Select a neighbouring fort.';
   else if (S.tutorialStep === 1) hint = 'Free garrisons are the weakest defenders. Select one that borders you and press <b>Challenge</b>.';
   else if (pend) hint = pend.defender === 'you' ? `<b>${esc(G.nameOf(S, pend.attacker))}</b> is challenging you for ${esc(S.forts[pend.fort].name)}. Answer before the day ends.` : `Your challenge for ${esc(S.forts[pend.fort].name)} is still open.`;
@@ -386,9 +393,12 @@ function renderDock() {
 
 function endDay() {
   if (pendingForPlayer()) return;
+  if (fortless()) return chooseFate();
+  const gold = S.player.gold;
   const incoming = G.endDay(S);
   if (G.seasonOver(S)) return seasonEnd();
-  toast(`Day ${S.day} begins. Your treasury collected income.`);
+  const earned = S.player.gold - gold;
+  toast(earned > 0 ? `Day ${S.day} begins. Your treasury collected ${earned} gold.` : `Day ${S.day} begins.`);
   refresh();
   if (incoming) setTimeout(() => openIncoming(incoming), 500);
 }
@@ -1026,12 +1036,18 @@ function showResult(title, line, delta, kind, eliminated) {
 }
 
 // Driven out with nothing left: choose another region and start again. Vassalage is never an outcome after a loss.
-function chooseFate(ev) {
-  const lost = G.REGIONS[ev.region].name.toLowerCase();
-  const choices = Object.entries(G.REGIONS).filter(([k]) => k !== ev.region);
+// Also offered whenever the player is found holding no fort (for example after a reload on the result screen),
+// so a fortless realm can never be left running empty days.
+const fortless = () => !!S && !G.fortsOf(S, 'you').length;
+function chooseFate(ev = {}) {
+  if (!fortless()) return;
+  const region = G.REGIONS[ev.region] ? ev.region : G.REGIONS[S.player.exiledFrom] ? S.player.exiledFrom : S.player.homeland;
+  const by = ev.by && ev.by !== 'free' ? G.nameOf(S, ev.by) : null;
+  const lost = G.REGIONS[region].name.toLowerCase();
+  const choices = Object.entries(G.REGIONS).filter(([k]) => k !== region);
   const box = openModal(`
     <h2>You were driven out of the ${esc(lost)}</h2>
-    <p class="lead">${esc(G.nameOf(S, ev.by))} took your fort. Your profile and rating stay. Choose another region and start again with a humble fort. You can return to the ${esc(lost)} only as the king of another region, to claim your land back.</p>
+    <p class="lead">${by ? `${esc(by)} took your fort.` : 'You hold no fort.'} Your profile and rating stay. Choose another region and start again with a humble fort. You can return to the ${esc(lost)} only as the king of another region, to claim your land back.</p>
     <div class="types" style="grid-template-columns:repeat(2,minmax(0,1fr))">
       ${choices.map(([k, r]) => `<button class="type" data-r="${k}"><b>${r.name}</b><span>${r.blurb}</span></button>`).join('')}
     </div>`, { dismiss: false });

@@ -56,6 +56,7 @@ The rules talk about a map of **tiles** grouped into **districts** of 5 with **c
   - Defender wins, **or the battle is drawn** (a draw goes to the defender): the defender keeps the fort, gets a shield and `defenderReward`, and **claims one of the attacker's forts** (one bordering the contested fort, not the attacker's home if possible: `claimTarget`). Whether losing your own home this way also drives you out is still open in the rules, so it does not.
   - Against a **neutral garrison**, losing costs nothing (no fort, no rating), only a wait of `guardRetryDays` before trying that fort again (`fort.retry`).
   - A side driven out moves to its forts in another region if it has any. Otherwise a lord is exiled to a free fort elsewhere (`exileLord`), and the player picks a new region in `main.js#chooseFate` (`playerExile(s, region)`). Vassalage is never an outcome of a loss.
+  - A player with no fort must never be left on the map. `chooseFate` opens from the battle result, from `startGame` and from `endDay` whenever `fortless()` is true, and the dock offers "Choose a region" instead of "End day". The save is written before the result screen, so a reload there would otherwise leave a fortless realm.
 - **Negotiation before and during a battle** (`aiAccepts`, `aiOpeningOffer`, `applyDeal`; each side has `midgameOffers` in battle). An accepted deal ends the challenge or battle at once.
   - **Tribute** is always paid by the defender, capped at `tributeMaxPct` of their gold.
   - **Truce** lasts `truceDays`.
