@@ -85,7 +85,8 @@ The rules talk about a map of **tiles** grouped into **districts** of 5 with **c
 
 ## Gotchas
 - `firebase.json` references `firestore.rules` and `firestore.indexes.json`, but neither file is in this repo. Deploying Firestore from here will fail, and the rules the online code depends on live only in the Firebase console (or elsewhere). Recreate them here before changing online data shapes.
-- `.js`/`.html` are served `no-cache`, so changes ship immediately; there is no versioned asset hashing.
+- `.js`/`.html` are served `no-cache`, so changes ship immediately; there is no versioned asset hashing. With `cleanUrls` the page is requested as `/`, which the `**/*.@(js|html)` glob does not match, so `firebase.json` has a separate `"/"` rule. Without it the page was cached for an hour while scripts were not.
+- Because a browser can still pair a fresh `main.js` with an older `index.html`, guard any element `main.js` touches at load or in `refresh()` that a previous `index.html` did not have (see `#bProfile`, `#profEmb`). An unguarded `$('#new').onclick = …` crashes the whole boot.
 - `main.js` builds UI with template strings and `innerHTML`; always pass user-controlled text (names, opponent data from Firestore) through `esc()`.
 - Keep `engine.js` free of DOM access: it runs inside the Web Worker.
 - The `engine.search` result for the root is randomized when `noise > 0`; do not rely on deterministic AI moves outside `noise: 0`.

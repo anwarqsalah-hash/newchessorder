@@ -314,7 +314,7 @@ function refresh() {
     ${p.status === 'vassal' ? `<span class="chip">Vassal of ${esc(G.nameOf(S, p.ruler))}</span>` : ''}
     ${G.isTraitor(S, 'you') ? `<span class="chip" title="${p.betrayals} ${p.betrayals === 1 ? 'betrayal' : 'betrayals'} on record">${ICON.traitor}Traitor until day ${p.traitorUntil}</span>` : ''}`;
   $('#lvChip').onclick = () => $('#bRules').click();
-  $('#profEmb').innerHTML = emb('you', p.color, p.emblem);
+  const pe = $('#profEmb'); if (pe) pe.innerHTML = emb('you', p.color, p.emblem);
   $('#bStand').hidden = !G.FEATURES.standings;
   const unread = S.notes.filter(n => !n.read).length;
   $('#noteCount').innerHTML = unread ? `<span class="badge">${unread}</span>` : '';
@@ -1456,7 +1456,8 @@ $('#bStand').onclick = () => {
 };
 
 $('#bOnline').onclick = () => openOnline();
-$('#bProfile').onclick = openProfile;
+// Guarded: a browser can briefly hold an older index.html without this button, and boot must not crash on it.
+if ($('#bProfile')) $('#bProfile').onclick = openProfile;
 // Keep the profile panel and the first screen in step with the signed-in account.
 if (O.configured()) O.init().then(() => O.onUser(u => { AUTH.user = u; updateAuthUI(); })).catch(() => {});
 
