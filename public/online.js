@@ -75,6 +75,11 @@ const rRef = id => fb.F.doc(fb.db, 'realms', id);
 export const REALM_HOMES = ['mountains', 'seaside', 'desert'];
 export const REALM_LEVELS = ['beginner', 'intermediate', 'advanced'];
 
+export async function getRealm(id = uid()) {
+  const s = await fb.F.getDoc(rRef(id));
+  return s.exists() ? { id, ...s.data() } : null;
+}
+
 export const saveRealm = ({ name, homeland, level, emblem, color }) =>
   fb.F.setDoc(rRef(uid()), { name, homeland, level, emblem, color, updatedAt: fb.F.serverTimestamp() });
 

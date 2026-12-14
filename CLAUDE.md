@@ -77,6 +77,7 @@ The rules talk about a map of **tiles** grouped into **districts** of 5 with **c
 ## Persistence
 - Single-player save: `localStorage['nco-save-v1']` (whole `S` as JSON). `upgradeSave` back-fills fields for older saves: when adding fields to the world state, add a migration there.
 - Other keys: `nco-lang`, `nco-cam-free`.
+- The profile is created once. `main.js#showIntro` shows the "Create profile" form only when the player has no realm. A realm is either a local save or, when signed in, `realms/{uid}` (with the banner from `players/{uid}`). Otherwise it shows the realm card with **Continue**, and the form opens only through **Start a new realm**. A realm known only from the account starts a fresh world on this device, since world progress is never stored online. `registerRealm` updates the existing online profile instead of leaving the old banner.
 
 ## Gotchas
 - `firebase.json` references `firestore.rules` and `firestore.indexes.json`, but neither file is in this repo. Deploying Firestore from here will fail, and the rules the online code depends on live only in the Firebase console (or elsewhere). Recreate them here before changing online data shapes.

@@ -112,7 +112,9 @@ function signInFirst() {
 // Saves the realm for the counts, and creates the online player profile from the same name and banner.
 async function registerRealm(prof) {
   await O.saveRealm({ name: prof.name, homeland: prof.homeland, level: prof.level, emblem: prof.emblem, color: prof.color });
+  // One banner per account: a new realm updates the existing profile rather than leaving the old name behind.
   if (!(await O.getProfile())) await O.createProfile({ name: prof.name, color: prof.color, emblem: prof.emblem });
+  else await O.updateProfile({ name: prof.name, color: prof.color, emblem: prof.emblem });
   ON.profile = await O.getProfile();
 }
 
@@ -144,14 +146,45 @@ function showIntro() {
   // Who is signed in, with a way out, shown on the first screens.
   const authLine = () => (AUTH.user ? `<p class="authline"><span>${esc(t('signedInAs', { n: AUTH.user.displayName || AUTH.user.email || '' }))}</span><button class="btn sm ghost" id="introOut">${t('signOut')}</button></p>` : '');
   const bindAuth = () => $('#introOut')?.addEventListener('click', confirmSignOut);
+  // The profile is created once. A player who already has a realm, saved on this device or registered to the
+  // signed-in account, sees it with Continue; the form only opens again if they choose to start a new realm.
+  let formOpen = false;
+  let acct = { uid: null, realm: null, profile: null, loading: false };
+  const loadAccount = () => {
+    const id = AUTH.user?.uid || null;
+    if (!id) { acct = { uid: null, realm: null, profile: null, loading: false }; return; }
+    if (id === acct.uid || acct.loading) return;
+    acct = { uid: null, realm: null, profile: null, loading: true };
+    Promise.all([O.getRealm(id), O.getProfile(id)])
+      .then(([realm, profile]) => { acct = { uid: id, realm, profile, loading: false }; }, () => { acct = { uid: id, realm: null, profile: null, loading: false }; })
+      .then(() => { if (document.body.className === 'mode-intro' && introRedraw === stepProfile) stepProfile(); });
+  };
+  const accountRealm = () => {
+    const r = acct.uid && acct.uid === AUTH.user?.uid ? acct.realm : null;
+    if (!r?.homeland || !G.REGIONS[r.homeland]) return null;
+    const p = acct.profile || {};
+    return { name: p.name || r.name, emblem: p.emblem || r.emblem || 'tower', color: p.color || r.color || G.PLAYER_COLORS[0], homeland: r.homeland, level: G.LEVELS[r.level] ? r.level : 'intermediate' };
+  };
   const stepProfile = () => {
-    setDir(); introRedraw = stepProfile;
+    setDir(); introRedraw = stepProfile; loadAccount();
+    const local = saved?.player || null, online = local ? null : accountRealm();
+    const known = local || online;
+    const checking = !known && acct.loading;
+    const showForm = !checking && (!known || formOpen);
+    const card = local
+      ? `<div class="owner">${emb('you', local.color, local.emblem)}<div><b>${esc(local.name)}</b><span class="mute">${G.FEATURES.seasons ? t('seasonDay', { s: saved.season, d: saved.day }) : t('dayN', { d: saved.day })}</span></div><button class="btn gold" id="cont" style="margin-inline-start:auto">${t('cont')}</button></div>`
+      : online ? `<div class="owner">${emb('you', online.color, online.emblem)}<div><b>${esc(online.name)}</b><span class="mute">${esc(I.region(online.homeland, G.REGIONS[online.homeland]).name)}</span></div><button class="btn gold" id="contAcct" style="margin-inline-start:auto">${t('cont')}</button></div><p class="mute">${t('realmFresh')}</p>` : '';
+    const friend = O.configured() ? `<button class="btn ghost" id="introOnline">${t('playFriend')}</button>` : '';
     el.innerHTML = `
       ${langSwitch()}
       ${authLine()}
       <h1>${t('title')}</h1>
       <p class="lede">${t('lede')}</p>
-      ${saved?.player ? `<div class="owner">${emb('you', saved.player.color, saved.player.emblem)}<div><b>${esc(saved.player.name)}</b><span class="mute">${G.FEATURES.seasons ? t('seasonDay', { s: saved.season, d: saved.day }) : t('dayN', { d: saved.day })}</span></div><button class="btn gold" id="cont" style="margin-inline-start:auto">${t('cont')}</button></div><p class="mute">${t('orNew')}</p>` : ''}
+      ${card}
+      ${checking ? `<p class="mute">${t('checkingRealm')}</p>` : ''}
+      ${known && !showForm ? `<div class="actions"><button class="btn ghost" id="newRealm">${t('newRealm')}</button>${friend}</div><p class="mute">${t('orNew')}</p>` : ''}
+      ${showForm ? `
+      ${known ? `<p class="mute">${t('orNew')}</p>` : ''}
       <label class="f" for="nm">${t('yourName')}</label>
       <input type="text" id="nm" maxlength="24" autocomplete="nickname" dir="auto" placeholder="${esc(t('namePh'))}" value="${esc(prof.name)}">
       <label class="f">${t('emblem')}</label>
@@ -160,16 +193,24 @@ function showIntro() {
       <div class="picks" id="cols">${G.PLAYER_COLORS.map(c => `<button class="swatch" aria-label="${esc(t('colour', { c }))}" aria-pressed="${c === prof.color}" data-c="${c}" style="background:${c}"></button>`).join('')}</div>
       <label class="f">${t('level')}</label>
       <div class="lvls" id="lvls">${Object.entries(G.LEVELS).map(([k, l0]) => { const l = I.levelText(k, l0); return `<button class="lvl" data-v="${k}" aria-pressed="${k === prof.level}"><b>${l.name}</b><span>${l.blurb}</span></button>`; }).join('')}</div>
-      <div class="actions"><button class="btn gold" id="next">${t('createProfile')}</button>${O.configured() ? `<button class="btn ghost" id="introOnline">${t('playFriend')}</button>` : ''}</div>
-      <p class="reason" id="err" hidden></p>`;
+      <div class="actions"><button class="btn gold" id="next">${t('createProfile')}</button>${known ? `<button class="btn ghost" id="closeForm">${t('cancel')}</button>` : friend}</div>
+      <p class="reason" id="err" hidden></p>` : ''}`;
     bindLang(stepProfile); bindAuth();
-    $('#nm').oninput = e => { prof.name = e.target.value; };
     $('#introOnline')?.addEventListener('click', () => openOnline());
+    $('#newRealm')?.addEventListener('click', () => {
+      // Start from the current banner, so a new realm keeps the player's name and colours unless they change them.
+      Object.assign(prof, { name: known.name, emblem: known.emblem, color: known.color });
+      formOpen = true; stepProfile(); $('#nm')?.focus();
+    });
+    $('#closeForm')?.addEventListener('click', () => { formOpen = false; stepProfile(); });
+    $('#contAcct')?.addEventListener('click', () => startGame(G.newWorld(online, { ...G.DEFAULT_CONFIG, level: online.level }), true));
     $('#cont')?.addEventListener('click', () => {
       // A signed-in player continuing an older realm is registered too, so the homeland counts include them.
       if (O.configured() && AUTH.user && saved.player?.homeland) registerRealm({ name: saved.player.name, homeland: saved.player.homeland, level: saved.config?.level || 'intermediate', emblem: saved.player.emblem, color: saved.player.color }).catch(() => {});
       startGame(saved);
     });
+    if (!showForm) return;
+    $('#nm').oninput = e => { prof.name = e.target.value; };
     el.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { prof.emblem = b.dataset.e; el.querySelectorAll('[data-e]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
     // Picking a colour repaints the emblem shields, so players see their banner as they build it.
     el.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { prof.color = b.dataset.c; stepProfile(); el.querySelector(`[data-c="${prof.color}"]`)?.focus(); });
