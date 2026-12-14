@@ -16,9 +16,25 @@ function vnoise(x, y) {
 function fbm(x, y) { let s = 0, a = 0.5, f = 1; for (let i = 0; i < 4; i++) { s += a * vnoise(x * f, y * f); f *= 2; a *= 0.5; } return s; }
 const coastX = z => -53 + 3 * Math.sin(z * 0.11) + 2 * Math.sin(z * 0.05 + 1);
 
+// Which region the ground at (x, z) belongs to, as blend weights. It follows the forts' own regions (nearest forts win,
+// with a soft edge), so a fort is always drawn on its region's ground: Gullreach and Harborlight lie far north
+// but are seaside forts, and must not stand in mountain snow. The far northern rim stays mountain.
+let SITES = [];
+const EDGE = 4;
+function regionWeights(x, z) {
+  const d = { mountains: Infinity, seaside: Infinity, desert: Infinity };
+  for (const s of SITES) { const k = Math.hypot(x - s.x, z - s.z); if (k < d[s.region]) d[s.region] = k; }
+  if (!SITES.length) { const m = smooth(-6, -26, z), s = smooth(-14, -30, x) * (1 - m); return { m, s, d: Math.max(0, 1 - m - s) }; }
+  const lo = Math.min(d.mountains, d.seaside, d.desert);
+  let m = Math.exp((lo - d.mountains) / EDGE), s = Math.exp((lo - d.seaside) / EDGE), de = Math.exp((lo - d.desert) / EDGE);
+  const t = m + s + de; m /= t; s /= t; de /= t;
+  const rim = smooth(-38, -50, z);
+  return { m: m + (1 - m) * rim, s: s * (1 - rim), d: de * (1 - rim) };
+}
+
 function rawHeight(x, z) {
   let h = 0.6 + fbm(x * 0.05, z * 0.05) * 1.2;
-  const m = smooth(-6, -26, z);
+  const m = regionWeights(x, z).m;
   const ridge = 1 - Math.abs(fbm(x * 0.06 + 10, z * 0.06) * 2 - 1);
   h += m * (ridge * ridge * 9 + fbm(x * 0.12, z * 0.12) * 2) + smooth(-40, -53, z) * 9;
   const d = smooth(-2, 12, z) * smooth(-26, -10, x);
@@ -119,6 +135,7 @@ export class World3D {
   }
 
   buildTerrain(forts) {
+    SITES = forts.map(f => ({ x: f.x, z: f.z, region: f.region }));
     this.baseForts = forts.map(f => ({ x: f.x, z: f.z, plateau: Math.max(0.9, rawHeight(f.x, f.z)) }));
     const g = new THREE.PlaneGeometry(MAP_W, MAP_D, 150, 110);
     g.rotateX(-Math.PI / 2);
@@ -131,7 +148,7 @@ export class World3D {
     const nrm = g.attributes.normal;
     for (let i = 0; i < p.count; i++) {
       const x = p.getX(i), y = p.getY(i), z = p.getZ(i), slope = 1 - nrm.getY(i);
-      const mw = smooth(-6, -22, z), sw = smooth(-14, -30, x) * (1 - mw), dw = Math.max(0, 1 - mw - sw);
+      const { m: mw, s: sw, d: dw } = regionWeights(x, z);
       const k = fbm(x * 0.2, z * 0.2);
       c.copy(C.alpine).lerp(C.rock, clamp(slope * 3 + (y - 3) * 0.15, 0, 1));
       if (y > 6.5 - k * 2) c.lerp(C.snow, smooth(6.5 - k * 2, 8 - k * 2, y));
@@ -171,7 +188,7 @@ export class World3D {
     const pines = [], palms = [], rocks = [];
     for (let i = 0; i < 2600 && pines.length < 260; i++) {
       const x = (rand() - 0.5) * (MAP_W - 8), z = -52 + rand() * 50, y = this.heightAt(x, z);
-      if (y > 0.8 && y < 6 && !near(x, z, 4.5) && rand() < smooth(-4, -20, z)) pines.push([x, y, z, 0.7 + rand() * 0.6]);
+      if (y > 0.8 && y < 6 && !near(x, z, 4.5) && rand() < regionWeights(x, z).m) pines.push([x, y, z, 0.7 + rand() * 0.6]);
     }
     for (let i = 0; i < 3000 && palms.length < 90; i++) {
       const x = (rand() - 0.5) * (MAP_W - 8), z = (rand() - 0.5) * (MAP_D - 8), y = this.heightAt(x, z);
