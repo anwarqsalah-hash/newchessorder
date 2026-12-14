@@ -72,6 +72,9 @@ The rules talk about a map of **tiles** grouped into **districts** of 5 with **c
 - Random colors; clocks of `clockMin` minutes each, no increment. The board uses the defender's regional look (`battleRegion`); each side keeps its own piece style.
 - Rules follow the FIDE Laws of Chess closely and the code comments cite them: automatic endings are checkmate, stalemate and dead position (`deadPosition`/`canMate`); threefold repetition and the fifty-move rule are **claims** (`claimNow`, `claimWith`), not automatic; flag fall is a draw when the opponent cannot mate. SAN uses `0-0` and `e8Q` style.
 
+### Profile and account
+- The topbar's first button (`#bProfile`, the player's emblem) opens `main.js#openProfile`. It shows the banner, rating, region and home fort, titles (king, vassal, traitor), record and betrayals, plus the account: **Sign out** (`confirmSignOut`) when signed in, **Sign in** otherwise. Sign out is also on the intro screen and in the online lobby. The topbar acts wrap on narrow screens so no button falls off-screen.
+
 ### Online play
 - Sign in (Google or email), create a profile, then create a game (get a code / `?join=CODE` invite link) or join one. Both clients replay the move list from Firestore snapshots; `firestore.rules` is meant to validate writes and clocks server-side.
 

@@ -130,8 +130,35 @@ function confirmSignOut() {
 }
 
 function updateAuthUI() {
-  const b = $('#bSignOut'); if (b) { b.hidden = !AUTH.user; const l = b.querySelector('.lbl'); if (l) l.textContent = t('signOut'); }
   if (document.body.className === 'mode-intro') introRedraw?.();
+  if (profileOpen && $('#mbox .prof')) openProfile();
+}
+
+// The player's profile, opened from the topbar: their banner and standing, and the account with Sign out (or Sign in).
+let profileOpen = false;
+function openProfile() {
+  if (!S) return;
+  const p = S.player, r = p.record || { w: 0, l: 0, d: 0 };
+  const home = G.homeFortOf(S, 'you'), region = G.REGIONS[p.homeland];
+  const titles = [
+    G.isKing(S, 'you') ? `${ICON.king} King of the ${region.name.toLowerCase()}` : '',
+    p.status === 'vassal' ? `Vassal of ${esc(G.nameOf(S, p.ruler))}` : '',
+    G.isTraitor(S, 'you') ? `${ICON.traitor} Traitor until day ${p.traitorUntil}` : '',
+  ].filter(Boolean).map(x => `<span class="otitle">${x}</span>`).join('');
+  const who = AUTH.user ? esc(t('signedInAs', { n: AUTH.user.displayName || AUTH.user.email || '' })) : 'Not signed in. Your realm is saved on this device only.';
+  const acct = !O.configured() ? '' : `<div class="acct"><span>${who}</span>${AUTH.user
+    ? `<button class="btn red sm" id="pfOut">${t('signOut')}</button>`
+    : `<button class="btn gold sm" id="pfIn">${t('signIn')}</button>`}</div>`;
+  const box = openModal(`<div class="prof">
+    <h2>Your profile</h2>
+    <div class="owner">${emb('you', p.color, p.emblem)}<div><b>${esc(p.name)}</b><span class="mute">Rating ${p.rating} · ${region.name}${home ? `, ${esc(home.name)}` : ''}</span>${titles}</div></div>
+    <p class="mute" style="margin:0">Record: ${r.w} wins, ${r.l} losses, ${r.d} draws${p.betrayals ? ` · ${p.betrayals} ${p.betrayals === 1 ? 'betrayal' : 'betrayals'} on record` : ''}</p>
+    ${acct}
+    <div class="actions"><button class="btn ghost" id="pfClose">Close</button></div></div>`, { onClose: () => { profileOpen = false; } });
+  profileOpen = true;
+  box.querySelector('#pfClose').onclick = () => { profileOpen = false; closeModal(); };
+  box.querySelector('#pfOut')?.addEventListener('click', () => { profileOpen = false; confirmSignOut(); });
+  box.querySelector('#pfIn')?.addEventListener('click', () => { profileOpen = false; openOnline({ after: () => { closeModal(); openProfile(); } }); });
 }
 
 function showIntro() {
@@ -287,6 +314,7 @@ function refresh() {
     ${p.status === 'vassal' ? `<span class="chip">Vassal of ${esc(G.nameOf(S, p.ruler))}</span>` : ''}
     ${G.isTraitor(S, 'you') ? `<span class="chip" title="${p.betrayals} ${p.betrayals === 1 ? 'betrayal' : 'betrayals'} on record">${ICON.traitor}Traitor until day ${p.traitorUntil}</span>` : ''}`;
   $('#lvChip').onclick = () => $('#bRules').click();
+  $('#profEmb').innerHTML = emb('you', p.color, p.emblem);
   $('#bStand').hidden = !G.FEATURES.standings;
   const unread = S.notes.filter(n => !n.read).length;
   $('#noteCount').innerHTML = unread ? `<span class="badge">${unread}</span>` : '';
@@ -1428,8 +1456,8 @@ $('#bStand').onclick = () => {
 };
 
 $('#bOnline').onclick = () => openOnline();
-$('#bSignOut').onclick = confirmSignOut;
-// Keep the sign-out button and the first screen in step with the signed-in account.
+$('#bProfile').onclick = openProfile;
+// Keep the profile panel and the first screen in step with the signed-in account.
 if (O.configured()) O.init().then(() => O.onUser(u => { AUTH.user = u; updateAuthUI(); })).catch(() => {});
 
 $('#bPractice').onclick = () => {

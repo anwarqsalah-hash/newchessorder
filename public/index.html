@@ -87,16 +87,22 @@ body:not(.mode-loading) #loading{display:none}
 #topbar .acts .btn{min-height:40px;padding:0 12px}
 .badge{min-width:18px;height:18px;border-radius:9px;background:var(--red);color:#fff;font-size:12px;display:inline-grid;place-items:center;padding:0 5px}
 .mode-intro #topbar,.mode-battle #topbar,.mode-loading #topbar{display:none}
-@media(max-width:760px){#topbar .brand{display:none}#topbar .acts .lbl{display:none}#topbar{padding-left:8px}}
+#bProfile{padding-left:6px!important}
+#bProfile .emb{width:24px;height:27px;border-radius:5px 5px 50% 50%/5px 5px 42% 42%;box-shadow:inset 0 0 0 1px rgba(255,255,255,.3)}
+#bProfile .emb svg{width:16px;height:16px;margin-top:-2px}
+.prof .acct{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px;border-radius:12px;background:rgba(242,236,221,.05);margin-top:14px}
+.prof .acct span{flex:1;min-width:160px}
+@media(max-width:760px){#topbar .brand{display:none}#topbar .acts .lbl{display:none}#topbar{padding-left:8px}
+  #topbar .stats{min-width:0}#topbar .acts{flex-wrap:wrap;justify-content:flex-end;max-width:62%}#topbar .acts .btn{padding:0 9px}}
 </style>
 <header id="topbar" class="panel">
   <span class="brand">New Chess Order</span>
   <div class="stats" id="stats"></div>
   <div class="acts">
+    <button class="btn" id="bProfile" aria-label="Your profile"><span id="profEmb"></span><span class="lbl">Profile</span></button>
     <button class="btn" id="bNotes" aria-label="Notifications"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/></svg><span id="noteCount"></span></button>
     <button class="btn" id="bStand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span class="lbl">Standings</span></button>
     <button class="btn" id="bOnline"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><span class="lbl">Play online</span></button>
-    <button class="btn" id="bSignOut" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10"/></svg><span class="lbl">Sign out</span></button>
     <button class="btn" id="bPractice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21h6M8 17h8l-1-5 2-3-3-1-1-4-2 2-2-2-1 4-3 1 2 3z"/></svg><span class="lbl">Practice</span></button>
     <button class="btn" id="bRules"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6a7 7 0 0 0 0 2.4l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"/></svg><span class="lbl">Rules</span></button>
   </div>
