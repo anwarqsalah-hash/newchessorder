@@ -81,7 +81,8 @@ const LAND_ART = {
 };
 
 // ---------------- accounts on the first screens ----------------
-const AUTH = { user: null };
+// state: 'checking' until the accounts service answers, then 'in', 'out' or 'offline'.
+const AUTH = { user: null, state: 'checking' };
 let introRedraw = null;
 
 // Players per homeland and level, written under each homeland card. The player's chosen level is in bold.
@@ -145,7 +146,8 @@ function openProfile() {
     p.status === 'vassal' ? `Vassal of ${esc(G.nameOf(S, p.ruler))}` : '',
     G.isTraitor(S, 'you') ? `${ICON.traitor} Traitor until day ${p.traitorUntil}` : '',
   ].filter(Boolean).map(x => `<span class="otitle">${x}</span>`).join('');
-  const who = AUTH.user ? esc(t('signedInAs', { n: AUTH.user.displayName || AUTH.user.email || '' })) : 'Not signed in. Your realm is saved on this device only.';
+  const who = AUTH.user ? esc(t('signedInAs', { n: AUTH.user.displayName || AUTH.user.email || '' }))
+    : AUTH.state === 'checking' ? t('checkingAcct') : 'Not signed in. Your realm is saved on this device only.';
   const acct = !O.configured() ? '' : `<div class="acct"><span>${who}</span>${AUTH.user
     ? `<button class="btn red sm" id="pfOut">${t('signOut')}</button>`
     : `<button class="btn gold sm" id="pfIn">${t('signIn')}</button>`}</div>`;
@@ -171,8 +173,17 @@ function showIntro() {
   const bindLang = redraw => el.querySelectorAll('[data-lang]').forEach(b => b.onclick = () => { I.setLang(b.dataset.lang); redraw(); });
   const setDir = () => { el.dir = I.dir(); el.lang = I.lang(); };
   // Who is signed in, with a way out, shown on the first screens.
-  const authLine = () => (AUTH.user ? `<p class="authline"><span>${esc(t('signedInAs', { n: AUTH.user.displayName || AUTH.user.email || '' }))}</span><button class="btn sm ghost" id="introOut">${t('signOut')}</button></p>` : '');
-  const bindAuth = () => $('#introOut')?.addEventListener('click', confirmSignOut);
+  // The account is always visible here: who is signed in with Sign out, or Sign in, or that it is still being checked.
+  const authLine = () => {
+    if (!O.configured() || AUTH.state === 'offline') return '';
+    if (AUTH.user) return `<p class="authline"><span>${esc(t('signedInAs', { n: AUTH.user.displayName || AUTH.user.email || '' }))}</span><button class="btn sm" id="introOut">${t('signOut')}</button></p>`;
+    if (AUTH.state === 'checking') return `<p class="authline"><span>${t('checkingAcct')}</span></p>`;
+    return `<p class="authline"><span>${t('notSignedIn')}</span><button class="btn sm" id="introIn">${t('signIn')}</button></p>`;
+  };
+  const bindAuth = () => {
+    $('#introOut')?.addEventListener('click', confirmSignOut);
+    $('#introIn')?.addEventListener('click', () => openSignIn({ title: t('signIn'), after: () => introRedraw?.() }));
+  };
   // The profile is created once. A player who already has a realm, saved on this device or registered to the
   // signed-in account, sees it with Continue; the form only opens again if they choose to start a new realm.
   let formOpen = false;
@@ -1459,7 +1470,8 @@ $('#bOnline').onclick = () => openOnline();
 // Guarded: a browser can briefly hold an older index.html without this button, and boot must not crash on it.
 if ($('#bProfile')) $('#bProfile').onclick = openProfile;
 // Keep the profile panel and the first screen in step with the signed-in account.
-if (O.configured()) O.init().then(() => O.onUser(u => { AUTH.user = u; updateAuthUI(); })).catch(() => {});
+if (O.configured()) O.init().then(() => O.onUser(u => { AUTH.user = u; AUTH.state = u ? 'in' : 'out'; updateAuthUI(); }))
+  .catch(() => { AUTH.state = 'offline'; updateAuthUI(); });
 
 $('#bPractice').onclick = () => {
   const P = { theme: S.forts[G.fortsOf(S, 'you')[0]?.id]?.region || 'mountains', oppRegion: 'desert', level: S.config.level };
