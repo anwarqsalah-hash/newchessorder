@@ -1,0 +1,187 @@
+rules_version = '2';
+
+// New Chess Order — Cloud Firestore security rules.
+// These run on Google's servers for every read and write, so a modified browser cannot get past them.
+// They enforce: who is playing, whose turn it is, the move format, the clocks (checked against the
+// server's own time), which endings each player may declare, and one rating update per finished game.
+// Whether each move is legal chess is checked by both players' browsers with the same rules engine.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function other(s) { return s == 'w' ? 'b' : 'w'; }
+    function myRating() { return get(/databases/$(database)/documents/players/$(me())).data.rating; }
+    // A seat's name, banner colour and emblem as shown to the other player.
+    function validSeat(d, s) {
+      return d.names[s] is string && d.names[s].size() >= 2 && d.names[s].size() <= 24
+        && d.colors[s] is string && d.colors[s].matches('^#[0-9a-fA-F]{6}$')
+        && d.emblems[s] is string && d.emblems[s].matches('^[a-z]{1,16}$')
+        && d.ratings[s] == myRating();
+    }
+
+    // ---------------- player profiles ----------------
+    match /players/{uid} {
+      function validLook(d) {
+        return d.name is string && d.name.size() >= 2 && d.name.size() <= 24
+          && d.color is string && d.color.matches('^#[0-9a-fA-F]{6}$')
+          && d.emblem is string && d.emblem.matches('^[a-z]{1,16}$');
+      }
+      function editOnly() {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'color', 'emblem'])
+          && validLook(request.resource.data);
+      }
+      // Totals may only change together with a new results/{game} document written in the same batch.
+      function resultApplied() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let rPath = /databases/$(database)/documents/players/$(uid)/results/$(d.lastGame);
+        let r = getAfter(rPath).data;
+        return d.diff(o).affectedKeys().hasOnly(['rating', 'wins', 'losses', 'draws', 'games', 'lastGame'])
+          && d.lastGame is string && d.lastGame.size() == 6
+          && !exists(rPath) && existsAfter(rPath)
+          && d.games == o.games + 1
+          && d.rating == o.rating + r.delta
+          && d.wins == o.wins + (r.outcome == 'win' ? 1 : 0)
+          && d.losses == o.losses + (r.outcome == 'loss' ? 1 : 0)
+          && d.draws == o.draws + (r.outcome == 'draw' ? 1 : 0);
+      }
+
+      allow read: if signedIn();
+      allow create: if signedIn() && me() == uid
+        && request.resource.data.keys().hasOnly(['name', 'color', 'emblem', 'rating', 'wins', 'losses', 'draws', 'games', 'lastGame', 'createdAt'])
+        && validLook(request.resource.data)
+        && request.resource.data.rating == 1200 && request.resource.data.wins == 0 && request.resource.data.losses == 0
+        && request.resource.data.draws == 0 && request.resource.data.games == 0 && request.resource.data.lastGame == ''
+        && request.resource.data.createdAt == request.time;
+      allow update: if signedIn() && me() == uid && (editOnly() || resultApplied());
+      allow delete: if false;
+
+      // One document per finished game: it can be written once and never changed.
+      match /results/{gid} {
+        function validResult() {
+          let g = get(/databases/$(database)/documents/games/$(gid)).data;
+          let side = g.white == uid ? 'w' : 'b';
+          let r = request.resource.data;
+          return uid in g.players && g.status == 'over' && g.result in ['w', 'b', 'draw']
+            && r.keys().hasOnly(['outcome', 'delta', 'opponent', 'at'])
+            && r.outcome == (g.result == 'draw' ? 'draw' : (g.result == side ? 'win' : 'loss'))
+            && r.delta is int && r.delta >= -32 && r.delta <= 32
+            && (r.outcome != 'win' || r.delta >= 0) && (r.outcome != 'loss' || r.delta <= 0)
+            && r.opponent is string && r.opponent.size() <= 24
+            && r.at == request.time;
+        }
+        allow read: if signedIn();
+        allow create: if signedIn() && me() == uid && validResult();
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------------- realms: one per registered player, counted by homeland and level ----------------
+    // Readable by anyone so the first screen can show how many players each homeland has.
+    match /realms/{uid} {
+      allow read: if true;
+      allow create, update: if signedIn() && me() == uid
+        && request.resource.data.keys().hasOnly(['name', 'homeland', 'level', 'emblem', 'color', 'updatedAt'])
+        && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 24
+        && request.resource.data.homeland in ['mountains', 'seaside', 'desert']
+        && request.resource.data.level in ['beginner', 'intermediate', 'advanced']
+        && request.resource.data.emblem is string && request.resource.data.emblem.matches('^[a-z]{1,16}$')
+        && request.resource.data.color is string && request.resource.data.color.matches('^#[0-9a-fA-F]{6}$')
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if signedIn() && me() == uid;
+    }
+
+    // ---------------- games ----------------
+    match /games/{gid} {
+      function seatOf(g) { return g.white == me() ? 'w' : (g.black == me() ? 'b' : ''); }
+
+      function validNew() {
+        let d = request.resource.data;
+        let s = d.white == me() ? 'w' : 'b';
+        return gid.matches('^[A-Z2-9]{6}$') && d.code == gid
+          && d.keys().hasOnly(['code', 'createdBy', 'createdAt', 'status', 'players', 'white', 'black', 'names', 'colors', 'emblems',
+                               'ratings', 'clockMs', 'clocks', 'moves', 'turn', 'lastMoveAt', 'drawOffer', 'offerPlies', 'result', 'reason', 'theme'])
+          && d.createdBy == me() && d.createdAt == request.time && d.status == 'waiting' && d.players == [me()]
+          && ((d.white == me() && d.black == '') || (d.black == me() && d.white == ''))
+          && validSeat(d, s)
+          && d.clockMs is int && d.clockMs >= 60000 && d.clockMs <= 5400000
+          && d.clocks.w == d.clockMs && d.clocks.b == d.clockMs
+          && d.moves == [] && d.turn == 'w' && d.lastMoveAt == null
+          && d.drawOffer == '' && d.offerPlies == [] && d.result == '' && d.reason == ''
+          && d.theme is string && d.theme.size() <= 16;
+      }
+
+      // The second player takes the empty seat; the clock starts now.
+      function joining() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let s = o.white == '' ? 'w' : 'b';
+        return o.status == 'waiting' && !(me() in o.players)
+          && d.diff(o).affectedKeys().hasOnly(['status', 'players', 'white', 'black', 'names', 'colors', 'emblems', 'ratings', 'lastMoveAt'])
+          && d.status == 'active' && d.players == o.players.concat([me()])
+          && (s == 'w' ? (d.white == me() && d.black == o.black) : (d.black == me() && d.white == o.white))
+          && d.names[other(s)] == o.names[other(s)] && d.ratings[other(s)] == o.ratings[other(s)]
+          && d.colors[other(s)] == o.colors[other(s)] && d.emblems[other(s)] == o.emblems[other(s)]
+          && validSeat(d, s)
+          && d.lastMoveAt == request.time;
+      }
+
+      // One move by the player whose turn it is, appended to the list, with an honest clock:
+      // the mover may report at most 5 seconds less thinking time than the server measured (network delay).
+      function moving() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let t = o.turn;
+        let n = o.moves.size();
+        let elapsed = request.time.toMillis() - o.lastMoveAt.toMillis();
+        return o.status == 'active' && seatOf(o) == t
+          && d.diff(o).affectedKeys().hasOnly(['moves', 'turn', 'clocks', 'lastMoveAt', 'drawOffer', 'status', 'result', 'reason'])
+          && d.moves.size() == n + 1 && d.moves[n] is string && d.moves[n].matches('^[a-h][1-8][a-h][1-8][qrbn]?$')
+          && d.moves == o.moves.concat([d.moves[n]])
+          && d.turn == other(t) && d.lastMoveAt == request.time
+          && o.clocks[t] - elapsed + 5000 > 0
+          && d.clocks[t] is int && d.clocks[t] >= 0 && d.clocks[t] <= o.clocks[t] && d.clocks[t] <= o.clocks[t] - elapsed + 5000
+          && d.clocks[other(t)] == o.clocks[other(t)]
+          && (d.drawOffer == '' || (d.drawOffer == t && o.drawOffer == t))
+          && ((d.status == 'active' && d.result == '' && d.reason == '')
+              || (d.status == 'over' && d.result in [t, 'draw']
+                  && d.reason in ['checkmate', 'stalemate', 'dead position', 'threefold repetition', 'the fifty-move rule']));
+      }
+
+      // Offer a draw (marked after one of the game's moves), or decline the opponent's offer.
+      function offering() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let s = seatOf(o);
+        return o.status == 'active' && s != ''
+          && ((d.diff(o).affectedKeys().hasOnly(['drawOffer', 'offerPlies']) && o.drawOffer == '' && d.drawOffer == s
+               && d.offerPlies.size() <= o.offerPlies.size() + 1 && d.offerPlies.size() <= 40)
+              || (d.diff(o).affectedKeys().hasOnly(['drawOffer']) && o.drawOffer == other(s) && d.drawOffer == ''));
+      }
+
+      // Endings a player may declare without a move. Either player may record a fallen flag,
+      // but only once the server's own clock confirms it (Law 6.9).
+      function ending() {
+        let d = request.resource.data;
+        let o = resource.data;
+        let s = seatOf(o);
+        let flagged = o.lastMoveAt != null && request.time.toMillis() > o.lastMoveAt.toMillis() + o.clocks[o.turn];
+        return o.status == 'active' && s != ''
+          && d.diff(o).affectedKeys().hasOnly(['status', 'result', 'reason', 'drawOffer'])
+          && d.status == 'over' && d.drawOffer == ''
+          && ((d.result == other(s) && d.reason == 'resignation')
+              || (o.drawOffer == other(s) && d.result == 'draw' && d.reason == 'agreement')
+              || (o.turn == s && d.result == 'draw' && d.reason in ['threefold repetition', 'the fifty-move rule'])
+              || (flagged && d.result in [other(o.turn), 'draw'] && d.reason == 'time')
+              || (d.result == 'void' && d.reason == 'illegal move')
+              || (d.result == 'void' && d.reason == 'aborted' && o.moves.size() < 2));
+      }
+
+      allow read: if signedIn();
+      allow create: if signedIn() && validNew();
+      allow update: if signedIn() && (joining() || moving() || offering() || ending());
+      allow delete: if signedIn() && resource.data.createdBy == me() && resource.data.status == 'waiting';
+    }
+  }
+}
