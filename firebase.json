@@ -30,5 +30,21 @@
   "firestore": {
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json"
-  }
+  },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "runtime": "nodejs22",
+      "ignore": [
+        "node_modules",
+        ".git",
+        "*.local",
+        "test.js"
+      ],
+      "predeploy": [
+        "node -e \"require('fs').copyFileSync(process.env.PROJECT_DIR + '/public/engine.js', process.env.RESOURCE_DIR + '/engine.js')\""
+      ]
+    }
+  ]
 }
