@@ -83,6 +83,60 @@ export async function getRealm(id = uid()) {
 export const saveRealm = ({ name, homeland, level, emblem, color }) =>
   fb.F.setDoc(rRef(uid()), { name, homeland, level, emblem, color, updatedAt: fb.F.serverTimestamp() });
 
+// Marks you as online. Called every minute while the game is open; does nothing if you have no realm yet.
+export const touchRealm = () => fb.F.updateDoc(rRef(uid()), { lastSeen: fb.F.serverTimestamp() });
+
+// The other players registered in a homeland at a level, with their ratings. At most 60.
+export async function realmPlayers(homeland, level) {
+  const q = fb.F.query(fb.F.collection(fb.db, 'realms'), fb.F.where('homeland', '==', homeland), fb.F.where('level', '==', level), fb.F.limit(60));
+  const snap = await fb.F.getDocs(q);
+  const rows = snap.docs.filter(d => d.id !== uid()).map(d => ({ id: d.id, ...d.data() }));
+  await Promise.all(rows.map(async r => { try { r.rating = (await getProfile(r.id))?.rating ?? null; } catch { r.rating = null; } }));
+  return rows;
+}
+
+// ---------- challenges: challenges/{id} ----------
+// A challenge points at a waiting game the challenger created. The security rules only allow it between
+// two players of the same homeland and level, and only the challenged player may accept or decline it.
+export const CHALLENGE_MINUTES = 15; // unanswered challenges expire after this long
+const cCol = () => fb.F.collection(fb.db, 'challenges');
+const cRef = id => fb.F.doc(fb.db, 'challenges', id);
+
+export async function sendChallenge(to, { minutes, profile, homeland }) {
+  const code = await createGame({ minutes, colour: 'random', theme: homeland, profile });
+  try {
+    const ref = await fb.F.addDoc(cCol(), {
+      from: uid(), to: to.id, code, minutes,
+      fromName: profile.name, fromColor: profile.color, fromEmblem: profile.emblem, fromRating: profile.rating,
+      toName: to.name, status: 'pending', createdAt: fb.F.serverTimestamp(), updatedAt: fb.F.serverTimestamp(),
+    });
+    return { id: ref.id, code };
+  } catch (e) {
+    await cancelGame({ id: code }).catch(() => {});
+    throw e;
+  }
+}
+
+const setChallenge = (id, status) => fb.F.updateDoc(cRef(id), { status, updatedAt: fb.F.serverTimestamp() });
+export const cancelChallenge = c => setChallenge(c.id, 'cancelled');
+export const declineChallenge = c => setChallenge(c.id, 'declined');
+// Accepting takes the free seat in the challenger's game, then marks the challenge accepted.
+export async function acceptChallenge(c, profile) {
+  const code = await joinGame(c.code, profile);
+  await setChallenge(c.id, 'accepted').catch(() => {});
+  return code;
+}
+
+export const watchChallenge = (id, cb) => fb.F.onSnapshot(cRef(id), s => cb(s.exists() ? { id: s.id, ...s.data() } : null), () => {});
+
+const fresh = c => { const at = c.createdAt?.toMillis?.(); return !at || Date.now() - at < CHALLENGE_MINUTES * 60000; };
+// Challenges waiting for your answer, newest first.
+export const watchIncoming = cb => fb.F.onSnapshot(
+  fb.F.query(cCol(), fb.F.where('to', '==', uid()), fb.F.where('status', '==', 'pending')),
+  s => cb(s.docs.map(d => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) })).filter(fresh)
+    .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0))),
+  () => {});
+
 // How many registered players each homeland has at each level. Uses count queries, which cost one read
 // per 1,000 players counted, not one read per player.
 export async function realmCounts() {

@@ -79,10 +79,15 @@ service cloud.firestore {
 
     // ---------------- realms: one per registered player, counted by homeland and level ----------------
     // Readable by anyone so the first screen can show how many players each homeland has.
+    // lastSeen marks a player as online in the players list: it may only ever be set to the server's own time.
     match /realms/{uid} {
       allow read: if true;
+      allow update: if signedIn() && me() == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeen'])
+        && request.resource.data.lastSeen == request.time;
       allow create, update: if signedIn() && me() == uid
-        && request.resource.data.keys().hasOnly(['name', 'homeland', 'level', 'emblem', 'color', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['name', 'homeland', 'level', 'emblem', 'color', 'updatedAt', 'lastSeen'])
+        && (!('lastSeen' in request.resource.data) || request.resource.data.lastSeen == request.time)
         && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 24
         && request.resource.data.homeland in ['mountains', 'seaside', 'desert']
         && request.resource.data.level in ['beginner', 'intermediate', 'advanced']
@@ -90,6 +95,44 @@ service cloud.firestore {
         && request.resource.data.color is string && request.resource.data.color.matches('^#[0-9a-fA-F]{6}$')
         && request.resource.data.updatedAt == request.time;
       allow delete: if signedIn() && me() == uid;
+    }
+
+    // ---------------- challenges: one player invites another of the same homeland and level ----------------
+    match /challenges/{cid} {
+      function realmOf(u) { return get(/databases/$(database)/documents/realms/$(u)).data; }
+      function sameTerritory(a, b) {
+        let ra = realmOf(a);
+        let rb = realmOf(b);
+        return ra.homeland == rb.homeland && ra.level == rb.level;
+      }
+      function validChallenge() {
+        let d = request.resource.data;
+        let g = get(/databases/$(database)/documents/games/$(d.code)).data;
+        return d.keys().hasOnly(['from', 'to', 'code', 'minutes', 'fromName', 'fromColor', 'fromEmblem', 'fromRating', 'toName', 'status', 'createdAt', 'updatedAt'])
+          && d.from == me() && d.to is string && d.to != me()
+          && exists(/databases/$(database)/documents/realms/$(d.to)) && sameTerritory(me(), d.to)
+          && d.code is string && d.code.matches('^[A-Z2-9]{6}$')
+          && g.createdBy == me() && g.status == 'waiting'
+          && d.minutes is int && d.minutes * 60000 == g.clockMs
+          && d.fromName is string && d.fromName.size() >= 2 && d.fromName.size() <= 24
+          && d.fromColor is string && d.fromColor.matches('^#[0-9a-fA-F]{6}$')
+          && d.fromEmblem is string && d.fromEmblem.matches('^[a-z]{1,16}$')
+          && d.fromRating == myRating()
+          && d.toName is string && d.toName.size() <= 24
+          && d.status == 'pending' && d.createdAt == request.time && d.updatedAt == request.time;
+      }
+      // The challenged player accepts or declines; the challenger may withdraw. Only while it is still pending.
+      function answering() {
+        let d = request.resource.data;
+        let o = resource.data;
+        return o.status == 'pending'
+          && d.diff(o).affectedKeys().hasOnly(['status', 'updatedAt']) && d.updatedAt == request.time
+          && ((o.to == me() && d.status in ['accepted', 'declined']) || (o.from == me() && d.status == 'cancelled'));
+      }
+      allow read: if signedIn() && (resource.data.to == me() || resource.data.from == me());
+      allow create: if signedIn() && validChallenge();
+      allow update: if signedIn() && answering();
+      allow delete: if false;
     }
 
     // ---------------- games ----------------

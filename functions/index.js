@@ -3,8 +3,8 @@
 //  referee  runs after every change to an online game (games/{code}). It replays the moves with the game's own
 //           rules engine, ends a game when an illegal move is played, corrects a false ending, and then records
 //           the result and the rating change for both players, once, on the server.
-//  sweep    runs every 10 minutes. It ends abandoned games whose clock has run out and deletes games that
-//           nobody joined within two days.
+//  sweep    runs every 10 minutes. It ends abandoned games whose clock has run out, expires challenges nobody
+//           answered within 15 minutes, and deletes games that nobody joined within two days.
 //
 // The security rules (firestore.rules) still check turns, clocks and who may end a game. The server's writes
 // are not limited by those rules, so every write here is careful to change only what it must.
@@ -25,6 +25,7 @@ const REGION = 'me-central1';
 setGlobalOptions({ region: REGION, maxInstances: 5 });
 
 const WAITING_MAX_MS = 2 * 24 * 60 * 60 * 1000;
+const CHALLENGE_MAX_MS = 15 * 60 * 1000; // must match CHALLENGE_MINUTES in public/online.js
 
 export const referee = onDocumentUpdatedWithAuthContext('games/{code}', async event => {
   const before = event.data?.before?.data(), after = event.data?.after?.data();
@@ -105,6 +106,17 @@ export const sweep = onSchedule({ schedule: 'every 10 minutes', timeZone: 'Etc/U
       await d.ref.update({ status: 'over', result: v.result, reason: v.reason, drawOffer: '' }, { lastUpdateTime: d.updateTime });
       logger.info('sweep ended a game on time', { code: d.id, verdict: v });
     } catch { /* a player moved or ended it meanwhile */ }
+  }
+  // Challenges nobody answered: mark them expired and remove the game that was waiting for them.
+  const pending = await db.collection('challenges').where('status', '==', 'pending').get();
+  for (const d of pending.docs) {
+    const created = d.get('createdAt')?.toMillis?.() ?? 0;
+    if (!created || now - created <= CHALLENGE_MAX_MS) continue;
+    try {
+      await d.ref.update({ status: 'expired', updatedAt: FieldValue.serverTimestamp() }, { lastUpdateTime: d.updateTime });
+      const g = db.doc(`games/${d.get('code')}`), gs = await g.get();
+      if (gs.exists && gs.get('status') === 'waiting') await g.delete({ lastUpdateTime: gs.updateTime });
+    } catch { /* answered or joined meanwhile */ }
   }
   // Games nobody joined.
   const waiting = await db.collection('games').where('status', '==', 'waiting').get();

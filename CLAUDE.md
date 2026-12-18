@@ -78,6 +78,8 @@ The rules talk about a map of **tiles** grouped into **districts** of 5 with **c
 
 ### Online play
 - Sign in (Google or email), create a profile, then create a game (get a code / `?join=CODE` invite link) or join one. Both clients replay the move list from Firestore snapshots. `firestore.rules` checks turns, move format, clocks (against server time) and who may end a game; the server referee (`functions/`) then checks that every move is legal chess and that every ending is true, and records results and ratings.
+- Players in your territory (`main.js#loadTerritory`, `O.realmPlayers`): the lobby lists the other `realms` with the same homeland and level, with rating (from `players`) and online status. `realms/{uid}.lastSeen` is the presence heartbeat: `startSocial` sets it every minute while signed in and the page is visible; under 2.5 minutes old counts as online.
+- Challenges (`challenges/{id}`): the challenger creates a waiting game, then a challenge pointing at its code (`O.sendChallenge`). The challenged player sees it through `O.watchIncoming` (a pop-up if nothing else is open, otherwise a toast and the "Challenges for you" lobby section) and accepts (joins the game) or declines. `firestore.rules` only allows a challenge between two realms with the same homeland and level, and only the challenged player may accept or decline. Unanswered challenges expire after 15 minutes (`CHALLENGE_MINUTES` in `online.js`, `CHALLENGE_MAX_MS` in `functions/index.js`: keep them equal); the server's `sweep` marks them expired and deletes their waiting game.
 
 ## Server code (`functions/`)
 

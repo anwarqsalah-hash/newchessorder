@@ -113,6 +113,7 @@ function signInFirst() {
 // Saves the realm for the counts, and creates the online player profile from the same name and banner.
 async function registerRealm(prof) {
   await O.saveRealm({ name: prof.name, homeland: prof.homeland, level: prof.level, emblem: prof.emblem, color: prof.color });
+  O.touchRealm().catch(() => {});
   // One banner per account: a new realm updates the existing profile rather than leaving the old name behind.
   if (!(await O.getProfile())) await O.createProfile({ name: prof.name, color: prof.color, emblem: prof.emblem });
   else await O.updateProfile({ name: prof.name, color: prof.color, emblem: prof.emblem });
@@ -1096,7 +1097,7 @@ function chooseFate(ev = {}) {
 // ---------------- online play ----------------
 // Sign-in, player profile, invite by link or code, and live 1v1 battles on the same 3D board.
 // Both browsers check every incoming move with the rules engine; firestore.rules enforces turns, clocks and endings.
-const ON = { profile: null, waitUnsub: null };
+const ON = { profile: null, waitUnsub: null, chUnsub: null, incoming: [], seen: new Set(), social: null };
 const TIMES = [3, 5, 10, 15, 30];
 
 function onlineBusy(msg) {
@@ -1200,9 +1201,12 @@ async function openOnlineLobby() {
   const box = openModal(`<h2>Play online</h2>
     <div class="owner">${emb('you', p.color, p.emblem)}<div><b>${esc(p.name)}</b><span class="mute" id="olStats">Rating ${p.rating} · ${p.wins} wins, ${p.losses} losses, ${p.draws} draws</span></div>
       <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" id="olEdit">Edit</button><button class="btn sm ghost" id="olOut">Sign out</button></div></div>
-    <h3 class="olh">Invite a friend</h3>
     <p class="mute olp">Time for each player</p>
     <div class="seg" id="olT">${TIMES.map(t => `<button data-v="${t}" aria-pressed="${t === pick.minutes}">${t} min</button>`).join('')}</div>
+    <div id="olInc"></div>
+    <h3 class="olh" id="olTerrH">Players in your territory</h3>
+    <div class="notes" id="olPlayers"><p class="mute">Loading players…</p></div>
+    <h3 class="olh">Invite a friend</h3>
     <p class="mute olp">Your colour</p>
     <div class="seg" id="olC">${[['random', 'Random'], ['w', 'White'], ['b', 'Black']].map(([v, l]) => `<button data-v="${v}" aria-pressed="${v === pick.colour}">${l}</button>`).join('')}</div>
     <p class="mute olp">Board</p>
@@ -1223,6 +1227,8 @@ async function openOnlineLobby() {
     err(''); $('#olNew').disabled = true;
     try { openWaiting(await O.createGame({ ...pick, profile: ON.profile })); } catch (e) { $('#olNew').disabled = false; err(`Could not create the game (${e?.message || e}).`); }
   };
+  renderIncoming();
+  loadTerritory(pick);
   const join = () => { const c = O.cleanCode($('#olCode').value); if (c.length !== 6) return err('Game codes have six letters and numbers.'); doJoin(c); };
   $('#olJoin').onclick = join;
   $('#olCode').onkeydown = e => { if (e.key === 'Enter') join(); };
@@ -1238,9 +1244,10 @@ async function openOnlineLobby() {
   if (changed) { ON.profile = await O.getProfile(); const st = $('#olStats'); if (st) st.textContent = `Rating ${ON.profile.rating} · ${ON.profile.wins} wins, ${ON.profile.losses} losses, ${ON.profile.draws} draws`; }
 }
 
-function stopWaiting() { ON.waitUnsub?.(); ON.waitUnsub = null; }
-function openWaiting(code) {
+function stopWaiting() { ON.waitUnsub?.(); ON.waitUnsub = null; ON.chUnsub?.(); ON.chUnsub = null; }
+function openWaiting(code, opts = {}) {
   stopWaiting();
+  if (opts.challenge) return openChallengeWaiting(code, opts.challenge);
   const link = `${location.origin}${location.pathname}?join=${code}`;
   const box = openModal(`<h2>Waiting for your opponent</h2>
     <p class="lead">Send this link or code to the person you want to play. The game starts as soon as they join, and white’s clock starts then.</p>
@@ -1256,6 +1263,127 @@ function openWaiting(code) {
     if (g.status !== 'waiting') { stopWaiting(); closeModal(); startOnlineBattle(code); }
   }, () => {});
 }
+
+// ---------------- players in your territory and challenges ----------------
+const ONLINE_MS = 150000; // seen in the last two and a half minutes counts as online now
+function seenText(r) {
+  const at = r.lastSeen?.toMillis?.();
+  if (!at) return 'Not seen recently';
+  const ago = Date.now() - at;
+  if (ago < ONLINE_MS) return 'Online now';
+  const m = Math.round(ago / 60000);
+  return m < 60 ? `Last seen ${m} min ago` : m < 1440 ? `Last seen ${Math.round(m / 60)} h ago` : `Last seen ${Math.round(m / 1440)} days ago`;
+}
+
+async function loadTerritory(pick) {
+  const list = $('#olPlayers'), head = $('#olTerrH');
+  if (!list) return;
+  let realm, rows;
+  try {
+    realm = await O.getRealm();
+    if (!realm) { list.innerHTML = '<p class="mute">Choose a homeland and level on the first screen to see the players in your territory.</p>'; return; }
+    rows = await O.realmPlayers(realm.homeland, realm.level);
+  } catch (e) { list.innerHTML = `<p class="mute">Could not load players (${esc(e?.message || e)}).</p>`; return; }
+  if (!$('#olPlayers')) return; // the lobby was closed meanwhile
+  const region = G.REGIONS[realm.homeland]?.name || realm.homeland, level = I.levelText(realm.level, G.LEVELS[realm.level]).name;
+  if (head) head.textContent = `Players in ${region}, ${level}`;
+  const mine = ON.profile?.rating ?? 1200, online = r => (r.lastSeen?.toMillis?.() || 0) > Date.now() - ONLINE_MS;
+  rows.sort((a, b) => online(b) - online(a) || Math.abs((a.rating ?? mine) - mine) - Math.abs((b.rating ?? mine) - mine));
+  if (!rows.length) { list.innerHTML = `<p class="mute">No other players in ${esc(region)} at ${esc(level)} level yet. Invite a friend below.</p>`; return; }
+  list.innerHTML = rows.map(r => `<div class="note" style="align-items:center;cursor:default">
+      ${emb(r.id, r.color || '#888888', r.emblem || 'tower')}
+      <div style="flex:1;min-width:0"><b style="display:block">${esc(r.name)}</b><span class="mute" style="font-size:14px">${r.rating != null ? `Rating ${r.rating}, ` : ''}<span style="color:${online(r) ? 'var(--green)' : 'inherit'}">${seenText(r)}</span></span></div>
+      <button class="btn sm gold" data-ch="${esc(r.id)}">Challenge</button></div>`).join('');
+  list.querySelectorAll('[data-ch]').forEach(b => b.onclick = async () => {
+    const r = rows.find(x => x.id === b.dataset.ch);
+    list.querySelectorAll('[data-ch]').forEach(x => { x.disabled = true; });
+    try {
+      const c = await O.sendChallenge(r, { minutes: pick.minutes, profile: ON.profile, homeland: realm.homeland });
+      openWaiting(c.code, { challenge: { id: c.id, name: r.name, minutes: pick.minutes } });
+    } catch (e) {
+      list.querySelectorAll('[data-ch]').forEach(x => { x.disabled = false; });
+      toast(`Could not send the challenge (${e?.message || e}).`, 'alert');
+    }
+  });
+}
+
+function openChallengeWaiting(code, ch) {
+  const box = openModal(`<h2>Challenge sent</h2>
+    <p class="lead">Waiting for ${esc(ch.name)} to accept: ${ch.minutes} minutes each, on your territory’s board. The game starts as soon as they accept. Unanswered challenges expire after ${O.CHALLENGE_MINUTES} minutes.</p>
+    <div class="bar"><i></i></div>
+    <div class="actions"><button class="btn ghost" id="wCancel">Withdraw challenge</button></div>`, { onClose: stopWaiting });
+  const giveUp = async () => { try { await O.cancelGame({ id: code }); } catch { /* already started or gone */ } };
+  box.querySelector('#wCancel').onclick = async () => {
+    stopWaiting();
+    await O.cancelChallenge({ id: ch.id }).catch(() => {});
+    await giveUp(); closeModal(); openOnlineLobby();
+  };
+  ON.waitUnsub = O.watchGame(code, g => {
+    if (g && g.status !== 'waiting') { stopWaiting(); closeModal(); startOnlineBattle(code); }
+  }, () => {});
+  ON.chUnsub = O.watchChallenge(ch.id, c => {
+    if (!c || !['declined', 'expired'].includes(c.status)) return;
+    stopWaiting(); giveUp();
+    onlineNote('Challenge not accepted', c.status === 'declined' ? `${ch.name} declined your challenge.` : `${ch.name} did not answer in time.`, openOnlineLobby);
+  });
+}
+
+async function answerChallenge(c, accept) {
+  ON.seen.add(c.id);
+  if (!accept) {
+    try { await O.declineChallenge(c); toast(`Challenge from ${c.fromName} declined.`); } catch (e) { toast(`Could not decline (${e?.message || e}).`, 'alert'); }
+    renderIncoming(); return;
+  }
+  onlineBusy(t('joining'));
+  try {
+    if (!ON.profile) ON.profile = await O.getProfile();
+    startOnlineBattle(await O.acceptChallenge(c, ON.profile));
+  } catch (e) {
+    onlineNote('Could not accept', `${e?.message || e}. The challenge may have been withdrawn.`, openOnlineLobby);
+  }
+}
+
+const challengeLine = c => `${esc(c.fromName)}, rating ${esc(c.fromRating)}, challenges you: ${esc(c.minutes)} minutes each.`;
+
+// The challenges waiting for your answer, shown at the top of the online lobby.
+function renderIncoming() {
+  const el = $('#olInc');
+  if (!el) return;
+  const list = ON.incoming;
+  el.innerHTML = list.length ? `<h3 class="olh">Challenges for you</h3><div class="notes">${list.map(c => `<div class="note" style="align-items:center;cursor:default">
+      ${emb('them', c.fromColor || '#888888', c.fromEmblem || 'tower')}<span style="flex:1">${challengeLine(c)}</span>
+      <button class="btn sm gold" data-acc="${esc(c.id)}">Accept</button><button class="btn sm" data-dec="${esc(c.id)}">Decline</button></div>`).join('')}</div>` : '';
+  el.querySelectorAll('[data-acc]').forEach(b => b.onclick = () => answerChallenge(list.find(c => c.id === b.dataset.acc), true));
+  el.querySelectorAll('[data-dec]').forEach(b => b.onclick = () => answerChallenge(list.find(c => c.id === b.dataset.dec), false));
+}
+
+// A new challenge pops up when nothing else is open; during a battle or another window it waits in the lobby.
+function onIncoming(list) {
+  ON.incoming = list;
+  renderIncoming();
+  for (const c of list) {
+    if (ON.seen.has(c.id)) continue;
+    ON.seen.add(c.id);
+    if (B || $('#modal')?.classList.contains('on')) { toast(`${c.fromName} challenged you. Open Play online to answer.`); continue; }
+    const box = openModal(`<h2>You have been challenged</h2>
+      <div class="owner">${emb('them', c.fromColor || '#888888', c.fromEmblem || 'tower')}<div><b>${esc(c.fromName)}</b><span class="mute">Rating ${esc(c.fromRating)}, from your territory</span></div></div>
+      <p class="lead">${esc(c.minutes)} minutes each. Colours are drawn at random. The game starts as soon as you accept.</p>
+      <div class="actions"><button class="btn gold" id="icAcc">Accept and play</button><button class="btn" id="icDec">Decline</button></div>`);
+    box.querySelector('#icAcc').onclick = () => answerChallenge(c, true);
+    box.querySelector('#icDec').onclick = () => { closeModal(); answerChallenge(c, false); };
+  }
+}
+
+// While signed in: mark yourself online every minute and listen for challenges.
+function startSocial(u) {
+  if (ON.social) { clearInterval(ON.social.timer); ON.social.unsub?.(); ON.social = null; }
+  ON.incoming = []; renderIncoming();
+  if (!u) return;
+  const touch = () => { if (document.visibilityState === 'visible') O.touchRealm().catch(() => {}); };
+  touch();
+  ON.social = { timer: setInterval(touch, 60000), unsub: O.watchIncoming(onIncoming) };
+}
+document.addEventListener('visibilitychange', () => { if (ON.social && document.visibilityState === 'visible') O.touchRealm().catch(() => {}); });
 
 async function doJoin(code) {
   onlineBusy(t('joining'));
@@ -1470,7 +1598,7 @@ $('#bOnline').onclick = () => openOnline();
 // Guarded: a browser can briefly hold an older index.html without this button, and boot must not crash on it.
 if ($('#bProfile')) $('#bProfile').onclick = openProfile;
 // Keep the profile panel and the first screen in step with the signed-in account.
-if (O.configured()) O.init().then(() => O.onUser(u => { AUTH.user = u; AUTH.state = u ? 'in' : 'out'; updateAuthUI(); }))
+if (O.configured()) O.init().then(() => O.onUser(u => { AUTH.user = u; AUTH.state = u ? 'in' : 'out'; updateAuthUI(); startSocial(u); }))
   .catch(() => { AUTH.state = 'offline'; updateAuthUI(); });
 
 $('#bPractice').onclick = () => {
