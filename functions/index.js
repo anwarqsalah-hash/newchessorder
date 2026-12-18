@@ -21,7 +21,7 @@ const db = getFirestore();
 
 // Must match the location of your Cloud Firestore database: Firebase console → Firestore Database → the
 // "Location" shown on the Databases tab. "nam5" (United States) → us-central1, "eur3" (Europe) → europe-west1.
-const REGION = 'us-central1';
+const REGION = 'me-central1';
 setGlobalOptions({ region: REGION, maxInstances: 5 });
 
 const WAITING_MAX_MS = 2 * 24 * 60 * 60 * 1000;
