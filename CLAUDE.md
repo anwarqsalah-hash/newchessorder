@@ -4,12 +4,13 @@ A browser game: a 3D strategy map of forts held by rival lords, where every conq
 
 ## Tech and layout
 
-No build step, no package.json, no bundler. Plain ES modules served statically from `public/`.
+No build step and no bundler for the game: plain ES modules served statically from `public/`. The only package.json is the server code's, in `functions/` (see "Server code" below).
 
 - Three.js 0.160 comes from jsDelivr via the import map in `public/index.html`.
 - The Firebase SDK (12.x) is loaded lazily from gstatic in `online.js`, only when online play is opened, so offline play never depends on it.
 - Hosting: Firebase Hosting (project `ncotestas`). `firebase.json` serves `public/` with `cleanUrls` and `no-cache` on `.js`/`.html`.
-- CI: `.github/workflows/` deploys to the live channel on push to `main` and to a preview channel on PRs.
+- Server: Cloud Functions for Firebase (2nd gen, Node 22) in `functions/`. The project is on the Blaze plan.
+- CI: `.github/workflows/firebase-hosting-merge.yml` runs on push to `main`: it deploys the site to the live channel, then `npm install --prefix functions` and `firebase deploy --only functions,firestore:rules`. A preview channel is deployed on PRs (site only).
 
 ### Running locally
 
@@ -23,7 +24,7 @@ or `firebase serve --only hosting` / `firebase emulators:start`.
 
 `.claude/launch.json` defines a `static` preview server (`python -m http.server 5173 --directory public`).
 
-There are no tests or linters in the repo. `game.js` and `engine.js` are pure, so rules can be checked from Node: `node --input-type=module -e "const G = await import('file:///<abs path>/public/game.js'); ..."`.
+The only tests are the referee's: `cd functions && node test.js` (no Firebase needed). There are no linters. `game.js` and `engine.js` are pure, so rules can be checked from Node: `node --input-type=module -e "const G = await import('file:///<abs path>/public/game.js'); ..."`.
 
 ## Module map (`public/`)
 
@@ -76,7 +77,17 @@ The rules talk about a map of **tiles** grouped into **districts** of 5 with **c
 - The topbar's first button (`#bProfile`, the player's emblem) opens `main.js#openProfile`. It shows the banner, rating, region and home fort, titles (king, vassal, traitor), record and betrayals, plus the account: **Sign out** (`confirmSignOut`) when signed in, **Sign in** otherwise. Sign out is also in the online lobby. The intro screen always shows the account line (`authLine` in `showIntro`), driven by `AUTH.state`: "Checking your account…" until Firebase answers (the SDK loads lazily and can take seconds on a phone), then "Signed in as …" with Sign out, or "Not signed in" with Sign in. If the service can't be reached, the line is hidden. The topbar acts wrap on narrow screens so no button falls off-screen.
 
 ### Online play
-- Sign in (Google or email), create a profile, then create a game (get a code / `?join=CODE` invite link) or join one. Both clients replay the move list from Firestore snapshots; `firestore.rules` is meant to validate writes and clocks server-side.
+- Sign in (Google or email), create a profile, then create a game (get a code / `?join=CODE` invite link) or join one. Both clients replay the move list from Firestore snapshots. `firestore.rules` checks turns, move format, clocks (against server time) and who may end a game; the server referee (`functions/`) then checks that every move is legal chess and that every ending is true, and records results and ratings.
+
+## Server code (`functions/`)
+
+- `index.js`: the Firebase wiring. `referee` runs on every update of `games/{code}`; `sweep` runs every 10 minutes (ends games whose clock ran out with nobody there, deletes games unjoined after 2 days). `REGION` must match the Firestore database location.
+- `referee.js`: pure judgement, no Firebase. Replays the moves with the engine. An illegal move loses for its sender (reason `illegal move`); a false checkmate/stalemate/dead-position/draw claim loses for the claimant (`false claim`); a false illegal-move report loses for the reporter (`false illegal-move report`); `time` becomes a draw if the winner could not mate (Law 6.9). Resignation, agreement and aborted are left to `firestore.rules`.
+- The server is the authority for results and ratings: `recordResults` writes `players/{uid}/results/{code}` and the profile totals for both sides, and undoes a wrong record a browser made first. `ratingDelta` must stay identical to the one in `public/online.js`.
+- `engine.js` in `functions/` is a copy made by `sync-engine.mjs` before every deploy (the `predeploy` hook in `firebase.json`). Change chess rules in `public/engine.js` only, never in the copy.
+- After changing `referee.js`, run `node test.js` in `functions/` and update the checks if a rule changed on purpose.
+- The server's writes bypass `firestore.rules`, so each one changes only the fields it must and uses a `lastUpdateTime` precondition.
+- `public/main.js#finishOnline` still describes an illegal move as "no result"; the referee now records a loss for the sender. Update that text when touching online endings.
 
 ## Persistence
 - Single-player save: `localStorage['nco-save-v1']` (whole `S` as JSON). `upgradeSave` back-fills fields for older saves: when adding fields to the world state, add a migration there.
@@ -84,7 +95,7 @@ The rules talk about a map of **tiles** grouped into **districts** of 5 with **c
 - The profile is created once. `main.js#showIntro` shows the "Create profile" form only when the player has no realm. A realm is either a local save or, when signed in, `realms/{uid}` (with the banner from `players/{uid}`). Otherwise it shows the realm card with **Continue**, and the form opens only through **Start a new realm**. A realm known only from the account starts a fresh world on this device, since world progress is never stored online. `registerRealm` updates the existing online profile instead of leaving the old banner.
 
 ## Gotchas
-- `firebase.json` references `firestore.rules` and `firestore.indexes.json`, but neither file is in this repo. Deploying Firestore from here will fail, and the rules the online code depends on live only in the Firebase console (or elsewhere). Recreate them here before changing online data shapes.
+- `firestore.rules` in this repo is the source of truth: every push to `main` deploys it. Edit rules here, not in the Firebase console, or the next push overwrites the console's version. Change rules and online data shapes together. `firestore.indexes.json` is deliberately empty and is not deployed (CI deploys `firestore:rules` only).
 - `.js`/`.html` are served `no-cache`, so changes ship immediately; there is no versioned asset hashing. With `cleanUrls` the page is requested as `/`, which the `**/*.@(js|html)` glob does not match, so `firebase.json` has a separate `"/"` rule. Without it the page was cached for an hour while scripts were not.
 - Because a browser can still pair a fresh `main.js` with an older `index.html`, guard any element `main.js` touches at load or in `refresh()` that a previous `index.html` did not have (see `#bProfile`, `#profEmb`). An unguarded `$('#new').onclick = …` crashes the whole boot.
 - `main.js` builds UI with template strings and `innerHTML`; always pass user-controlled text (names, opponent data from Firestore) through `esc()`.
