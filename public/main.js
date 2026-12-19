@@ -996,6 +996,26 @@ $('#bClaim').onclick = () => {
 };
 $('#bLaws').onclick = () => openLaws();
 $('#bView').onclick = () => W.resetBattleCamera();
+// Top view: straight down over the board, like a printed diagram. Added by script next to Reset view,
+// so an older cached index.html without the button cannot break the page. The choice is remembered.
+{
+  const vb = $('#bView');
+  if (vb && !$('#bTop')) {
+    const tb = document.createElement('button');
+    tb.className = 'btn sm'; tb.id = 'bTop'; tb.title = 'Look straight down on the board';
+    vb.insertAdjacentElement('beforebegin', tb);
+    const set = on => { W.setTopView(on); tb.textContent = on ? '3D view' : 'Top view'; tb.setAttribute('aria-pressed', on); };
+    let top = false; try { top = localStorage.getItem('nco-top-view') === '1'; } catch { /* storage unavailable */ }
+    set(top);
+    tb.onclick = () => { top = !top; set(top); try { localStorage.setItem('nco-top-view', top ? '1' : '0'); } catch { /* storage unavailable */ } };
+  }
+}
+// On wide screens the battle's side panel sits over the right of the canvas: centre the board in the space left of it.
+{
+  const wide = matchMedia('(min-width: 861px)');
+  const inset = () => W.setBattleInset?.(wide.matches ? ($('#side')?.offsetWidth || 300) + 24 : 0);
+  addEventListener('resize', inset); inset();
+}
 // The board view is locked by default; the choice is remembered on this device.
 const camPref = () => { try { return localStorage.getItem('nco-cam-free') === '1'; } catch { return false; } };
 function applyCam(on) {
