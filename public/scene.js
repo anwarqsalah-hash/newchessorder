@@ -58,21 +58,22 @@ const C = {
   sand: col('#ddb46c'), sand2: col('#c9944f'), seabed: col('#9c9168'), border: col('#1d1a16'),
 };
 
-// Piece sets, one per homeland, made like real tournament sets: lacquered boxwood and ebony (seaside),
-// boxwood and rosewood (desert), polished white marble and black slate (mountains). [light, dark]
+// Piece sets, one per homeland. The light pieces are polished white marble in every set; the dark ones differ:
+// lacquered ebony (seaside), rosewood (desert), charcoal marble (mountains). [light, dark]
 const PIECE_STYLE = {
-  sailor:  { w: 'boxwood', b: 'ebony' },
-  caravan: { w: 'boxwood', b: 'sheesham' },
+  sailor:  { w: 'pieceMarble', b: 'ebony' },
+  caravan: { w: 'pieceMarble', b: 'sheesham' },
   rock:    { w: 'pieceMarble', b: 'pieceSlate' },
 };
-// Boards: real woods and stones, a thin dark inlay between squares, a contrasting border strip and a solid frame,
-// set in a dark room so only the board is lit. ink: the letters and numbers on the frame.
+// Boards: ivory and teal squares on every board, a thin dark inlay between squares,
+// an ivory border strip and a polished black frame, set in a dark room so only the board is lit.
+// ink: the letters and numbers on the frame.
 const BOARD_THEME = {
-  seaside:   { light: 'maple', dark: 'walnut', border: 'maple', frame: 'walnutDark', inlay: '#1f130a', ink: '#e8cf9e',
+  seaside:   { light: 'squareIvory', dark: 'squareTeal', border: 'squareIvory', frame: 'frameBlack', inlay: '#1b3434', ink: '#e8cf9e',
     room: ['#2a2622', '#0b0a09'], sun: ['#fff2dc', 2.1] },
-  mountains: { light: 'marbleWhite', dark: 'verde', border: 'marbleWhite', frame: 'frameStone', inlay: '#151a18', ink: '#e4e8e4',
+  mountains: { light: 'squareIvory', dark: 'squareTeal', border: 'squareIvory', frame: 'frameBlack', inlay: '#1b3434', ink: '#e4e8e4',
     room: ['#262a2c', '#090b0c'], sun: ['#f6f8ff', 2.0] },
-  desert:    { light: 'mapleGold', dark: 'rosewood', border: 'mapleGold', frame: 'rosewoodDark', inlay: '#1c0c05', ink: '#efcf93',
+  desert:    { light: 'squareIvory', dark: 'squareTeal', border: 'squareIvory', frame: 'frameBlack', inlay: '#1b3434', ink: '#efcf93',
     room: ['#2e2219', '#0c0806'], sun: ['#ffe8c8', 2.1] },
 };
 
@@ -671,9 +672,9 @@ export class World3D {
     this.marks.forEach((mk, i) => {
       const t = targets.find(x => x.sq === i);
       mk.dot.visible = !!t && !t.cap; mk.ring.visible = !!t && t.cap;
+      // Squares keep their own colors through moves: no tint for the last move or the selected piece (it lifts
+      // instead, and its moves show as dots and rings). Only a king in check turns its square red.
       let c = null, o = 0;
-      if (last && (i === last.from || i === last.to)) { c = '#d9c84a'; o = 0.42; }
-      if (i === selected) { c = '#8fb34d'; o = 0.55; }
       if (i === check) { c = '#e0473f'; o = 0.6; }
       if (c) mk.tint.material.color.set(c); mk.tint.material.opacity = o;
     });

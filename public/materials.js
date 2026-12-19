@@ -89,7 +89,10 @@ const WOOD = {
 };
 const STONE = {
   marbleWhite: ['#e9e6df', '#9a9ba0', 0.75], verde: ['#3f5349', '#a9bbb0', 0.65], frameStone: ['#3a3d41', '#6b7076', 0.6],
-  pieceMarble: ['#e2dfd8', '#a3a4a9', 0.6], pieceSlate: ['#1f2327', '#6d747b', 0.55],
+  // Board squares: ivory and teal, polished, with only a faint stone grain.
+  squareIvory: ['#f4eedd', '#e0d7c0', 0.2], squareTeal: ['#2f7472', '#245c5b', 0.2],
+  frameBlack: ['#161616', '#2c2c2c', 0.35], // the board frame: polished black stone
+  pieceMarble: ['#e2dfd8', '#a3a4a9', 0.6], pieceSlate: ['#3c3f43', '#8a9096', 0.5], // charcoal marble: dark, but not so black that the polish hides the shapes
 };
 
 export function texture(name, seed = 1) {
