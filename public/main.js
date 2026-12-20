@@ -1122,7 +1122,7 @@ function chooseFate(ev = {}) {
 // A world's name from its id: 'mountains-2' → 'Mountains 2' (the first mixed worlds were 'w1', …).
 const worldLabel = id => { const m = /^([a-z]+)-(\d+)$/.exec(id || ''); return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}` : String(id || '').replace(/^w(\d+)$/, 'World $1'); };
 
-// A shared world: one region of 10 forts (functions/world.js). The server owns every change; this screen shows the world live
+// A shared world: 30 forts, 10 in each region (functions/world.js). The server owns every change; this screen shows the world live
 // and sends the player's choices to the server functions (online.js). It is drawn with the same World3D map as
 // single player: while WORLD.on, W.colorFn, fort clicks and refresh() switch to world data, and nothing is saved.
 const GUARD = 'guard', GUARD_COLOR = '#8a8f96';

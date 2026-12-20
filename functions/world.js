@@ -1,9 +1,10 @@
 // New Chess Order — persistent multiplayer worlds, as pure logic (no Firebase), tested by `node test.js`.
 //
-// A world is one region (mountains, seaside or desert) of exactly 10 forts for up to 10 territory-holding players of
-// that homeland. Unclaimed forts are neutral and held by AI guards. Each player who joins takes one free neutral fort
-// in a world of their homeland. A world whose forts are all held (or that has 10 players) is full, and the next player
-// of that homeland opens a new one (Mountains 2, …); existing worlds are never reset.
+// A world is one map of all three regions with 10 forts each (30 forts) for up to 30 territory-holding players.
+// Unclaimed forts are neutral and held by AI guards. Each player who joins takes one free neutral fort, in their
+// homeland if one is free. A world whose forts are all held is full, and the next player opens a new world
+// (World 2, …); existing worlds are never reset. Roads cross the region borders, so players of every homeland meet.
+// (Earlier worlds, retired: 'w1'… with 10 forts of mixed regions, and '<region>-<n>' with one region each.)
 //
 // The one rule that matters most: losing the chess game means losing a fort.
 //  - The attacker commits one of their own forts that borders the contested fort.
@@ -13,7 +14,6 @@
 //  - Against neutral guards a loss costs nothing but a wait before trying that fort again.
 
 export const GUARD = 'guard';
-export const WORLD_CAPACITY = 10;
 export const RULES = {
   startGold: 100,        // gold a player starts a world with
   incomePerFort: 20,     // gold per fort, paid by the server at each new day (00:00 UTC)
@@ -52,22 +52,27 @@ export const REGION_ROADS = {
     ['dunewatch', 'palmwell'], ['sunfort', 'mirage'], ['sunfort', 'saffron'], ['caravanserai', 'ambergate'], ['caravanserai', 'saffron'],
     ['mirage', 'redsand'], ['mirage', 'sandspire'], ['redsand', 'sandspire'], ['redsand', 'ambergate'], ['redsand', 'saffron']],
 };
+// Roads across the region borders in a world of all three regions.
+export const BORDER_ROADS = [['eaglecrag', 'gullreach'], ['stonehelm', 'shellford'], ['stonehelm', 'oasis'], ['cedarpass', 'sunfort'],
+  ['ironpeak', 'mirage'], ['tidekeep', 'palmwell'], ['pearlbay', 'dunewatch']];
 export const isRegion = r => Object.hasOwn(REGION_FORTS, r);
 
-// The 10 forts of a new world of `region`, all held by the guards.
-export function newWorldForts(region) {
-  if (!isRegion(region)) throw new Error(`Unknown region ${region}`);
-  const forts = {};
-  for (const [id, name, x, z, capital = false] of REGION_FORTS[region]) {
-    forts[id] = { id, name, region, x, z, capital, owner: GUARD, neighbors: [], lock: null, retry: {} };
+// The forts of a new world, all held by the guards: all three regions (30 forts, the default), or one region's 10.
+export const LAYOUT = 'full'; // worlds/{w}.layout of the current kind of world
+export function newWorldForts(region = null) {
+  if (region && !isRegion(region)) throw new Error(`Unknown region ${region}`);
+  const regions = region ? [region] : Object.keys(REGION_FORTS), forts = {};
+  for (const r of regions) for (const [id, name, x, z, capital = false] of REGION_FORTS[r]) {
+    forts[id] = { id, name, region: r, x, z, capital, owner: GUARD, neighbors: [], lock: null, retry: {} };
   }
-  for (const [a, b] of REGION_ROADS[region]) { forts[a].neighbors.push(b); forts[b].neighbors.push(a); }
+  const roads = [...regions.flatMap(r => REGION_ROADS[r]), ...(region ? [] : BORDER_ROADS)];
+  for (const [a, b] of roads) { forts[a].neighbors.push(b); forts[b].neighbors.push(a); }
   return forts;
 }
 
-// A world's id and name from its region and its number in that region: 'mountains-2', 'Mountains 2'.
-export const worldId = (region, n) => `${region}-${n}`;
-export const worldName = (region, n) => `${REGION_NAMES[region]} ${n}`;
+// A world's id and name from its number: 'world-2', 'World 2'.
+export const worldId = n => `world-${n}`;
+export const worldName = n => `World ${n}`;
 
 // Every fort can be reached from every other along the roads.
 export function connected(forts) {
@@ -92,8 +97,8 @@ function distanceToPlayers(forts, id) {
   return Infinity;
 }
 
-// The fort a new (or returning) player takes: a free neutral fort that isn't locked in a battle, as far from other
-// players as possible (in their homeland first, for older worlds that mix regions). null when there is none.
+// The fort a new (or returning) player takes: a free neutral fort that isn't locked in a battle, in their homeland if
+// possible, as far from other players as possible. null when there is none.
 export function pickStartFort(forts, homeland) {
   const free = Object.values(forts).filter(f => f.owner === GUARD && !f.lock);
   if (!free.length) return null;
@@ -101,8 +106,8 @@ export function pickStartFort(forts, homeland) {
   return free.sort((a, b) => score(b) - score(a) || a.id.localeCompare(b.id))[0].id;
 }
 
-// Room for one more territory-holding player: fewer than 10 hold land and a free neutral fort is left.
-export const hasRoom = forts => owners(forts).size < WORLD_CAPACITY && !!pickStartFort(forts, null);
+// Room for one more territory-holding player: a free neutral fort is left that isn't locked in a battle.
+export const hasRoom = forts => owners(forts).size < Object.keys(forts).length && !!pickStartFort(forts, null);
 
 // Agreements are stored under one id per pair of players.
 export const pairId = (a, b) => [a, b].sort().join('__');

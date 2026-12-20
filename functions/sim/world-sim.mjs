@@ -67,14 +67,13 @@ register('A', 'Amira', 'mountains'); register('B', 'Badr', 'mountains'); registe
 online('A', 'B', 'C', 'D');
 let w;
 
-await t('players enter the world of their homeland: 10 forts of that region, one fort each', async () => {
+await t('players of every homeland enter the same world of 30 forts, each with one fort in their homeland', async () => {
   const a = await call('joinWorld', 'A'), b = await call('joinWorld', 'B'), d = await call('joinWorld', 'D');
-  w = a.worldId; assert.equal(w, 'mountains-1'); assert.equal(b.worldId, w);
-  assert.equal(d.worldId, 'desert-1'); assert.equal(fort('desert-1', d.fortId).region, 'desert');
-  assert.equal(doc('worlds/mountains-1').name, 'Mountains 1'); assert.equal(doc('worlds/desert-1').region, 'desert');
-  assert.ok(Object.keys(W.newWorldForts('mountains')).every(f => fort(w, f).region === 'mountains'));
+  w = a.worldId; assert.equal(w, 'world-1'); assert.equal(b.worldId, w); assert.equal(d.worldId, w);
+  assert.equal(fort(w, d.fortId).region, 'desert');
+  assert.equal(doc('worlds/world-1').name, 'World 1'); assert.equal(doc('worlds/world-1').layout, 'full');
   const forts = [...store.keys()].filter(p => p.startsWith(`worlds/${w}/forts/`));
-  assert.equal(forts.length, 10);
+  assert.equal(forts.length, 30);
   assert.equal(fort(w, a.fortId).owner, 'A'); assert.equal(fort(w, b.fortId).owner, 'B'); assert.notEqual(a.fortId, b.fortId);
   assert.equal(fort(w, a.fortId).region, 'mountains');
   assert.equal(doc(`worlds/${w}/members/A`).gold, W.RULES.startGold);
@@ -84,9 +83,9 @@ await t('players enter the world of their homeland: 10 forts of that region, one
 
 // A fixed layout for the battles: A holds eaglecrag, B holds frostgate (they border), C joins too.
 await call('joinWorld', 'C');
-for (const f of Object.keys(W.newWorldForts('mountains'))) { const o = fort(w, f).owner; if (['A', 'B', 'C'].includes(o)) setOwner(w, f, 'guard'); }
+for (const f of Object.keys(W.newWorldForts())) { const o = fort(w, f).owner; if (['A', 'B', 'C'].includes(o)) setOwner(w, f, 'guard'); }
 setOwner(w, 'eaglecrag', 'A'); setOwner(w, 'stonehelm', 'A'); setOwner(w, 'frostgate', 'B'); setOwner(w, 'cedarpass', 'B'); setOwner(w, 'ironpeak', 'C');
-const counts = () => ['A', 'B', 'C'].map(u => Object.keys(W.newWorldForts('mountains')).filter(f => fort(w, f).owner === u).length).join(',');
+const counts = () => ['A', 'B', 'C'].map(u => Object.keys(W.newWorldForts()).filter(f => fort(w, f).owner === u).length).join(',');
 
 await t('a challenge needs a bordering fort; duplicates and a second attacker on the same fort are refused', async () => {
   await fails(call('createChallenge', 'A', { worldId: w, target: 'cedarpass', from: 'eaglecrag' }), /does not border/);
@@ -274,7 +273,7 @@ await t('the daily update pays income once per day and expires stale challenges 
   const r = await call('createChallenge', 'A', { worldId: w, target: 'cedarpass', from: 'frostgate' });
   store.get(`worlds/${w}/challenges/${r.challengeId}`).data.createdAt = { toMillis: () => Date.now() - 25 * 3600000, _ts: true };
   await idx.dailyWorldUpdate(); await drain();
-  const own = u => Object.keys(W.newWorldForts('mountains')).filter(f => fort(w, f).owner === u).length;
+  const own = u => Object.keys(W.newWorldForts()).filter(f => fort(w, f).owner === u).length;
   assert.equal(doc(`worlds/${w}/members/A`).gold, before.A + own('A') * W.RULES.incomePerFort);
   assert.equal(doc(`worlds/${w}/members/C`).gold, before.C + own('C') * W.RULES.incomePerFort);
   assert.equal(doc(`worlds/${w}`).day, W.dayNumber());
@@ -283,33 +282,39 @@ await t('the daily update pays income once per day and expires stale challenges 
   assert.equal(doc(`worlds/${w}/members/A`).gold, before.A + own('A') * W.RULES.incomePerFort, 'paid only once');
 });
 
-await t('a full world sends the next player of that homeland to a new world; existing worlds stay as they are', async () => {
-  for (let i = 0; i < 12; i++) { register('P' + i, 'Player ' + i, 'mountains'); online('P' + i); }
-  const snapshot = JSON.stringify(Object.keys(W.newWorldForts('mountains')).map(f => fort(w, f).owner));
+await t('a full world sends the next player to a new world; existing worlds stay as they are', async () => {
+  for (let i = 0; i < 32; i++) { register('P' + i, 'Player ' + i, ['mountains', 'seaside', 'desert'][i % 3]); online('P' + i); }
+  const snapshot = JSON.stringify(Object.keys(W.newWorldForts()).map(f => fort(w, f).owner));
   const joined = [];
-  for (let i = 0; i < 12; i++) joined.push((await call('joinWorld', 'P' + i)).worldId);
+  for (let i = 0; i < 32; i++) joined.push((await call('joinWorld', 'P' + i)).worldId);
   const inW1 = joined.filter(x => x === w).length;
-  const owners = Object.keys(W.newWorldForts('mountains')).map(f => fort(w, f).owner);
+  const owners = Object.keys(W.newWorldForts()).map(f => fort(w, f).owner);
   assert.ok(owners.every(o => o !== 'guard'), 'world 1 filled every free fort first');
-  assert.ok(joined.slice(inW1).every(x => x === 'mountains-2'), 'then a second mountains world');
-  assert.equal(new Set(owners).size <= 10, true);
-  assert.equal(doc('worlds/mountains-2').open, true); assert.equal(doc(`worlds/${w}`).open, false);
-  assert.equal(doc('worlds/mountains-2').name, 'Mountains 2');
-  assert.equal(doc('worlds/desert-1').members, 1, 'other regions are untouched');
+  assert.ok(inW1 < 32 && joined.slice(inW1).every(x => x === 'world-2'), 'then a second world');
+  assert.equal(new Set(owners).size <= 30, true);
+  assert.equal(doc('worlds/world-2').open, true); assert.equal(doc(`worlds/${w}`).open, false);
+  assert.equal(doc('worlds/world-2').name, 'World 2');
   assert.ok(JSON.parse(snapshot).every((o, i) => o === 'guard' || o === owners[i]), 'nobody lost a fort to make room');
 });
 
-await t('a player in one of the first mixed worlds is moved to their homeland\'s world; their old forts go to the guards', async () => {
+await t('a player in a retired kind of world is moved to a current one; their old forts go to the guards', async () => {
   // A retired world 'w1' as the first release made it: mixed regions, no region field.
   store.set('worlds/w1', { data: { name: 'World 1', seq: 1, open: true, members: 1, day: 0, startDay: 0 }, updateTime: 1 });
   store.set('worlds/w1/forts/tidekeep', { data: { id: 'tidekeep', name: 'Tidekeep', region: 'seaside', x: -20, z: 6, neighbors: [], owner: 'E', lock: null, retry: {} }, updateTime: 1 });
   store.set('worlds/w1/members/E', { data: { uid: 'E', name: 'Emad', gold: 100, forts: 1 }, updateTime: 1 });
   register('E', 'Emad', 'seaside'); online('E'); store.get('players/E').data.world = 'w1';
   const r = await call('joinWorld', 'E');
-  assert.equal(r.worldId, 'seaside-1'); assert.equal(fort('seaside-1', r.fortId).owner, 'E');
+  assert.equal(r.worldId, 'world-2'); assert.equal(fort('world-2', r.fortId).owner, 'E');
   assert.equal(fort('w1', 'tidekeep').owner, 'guard'); assert.equal(store.has('worlds/w1/members/E'), false);
   assert.equal(doc('worlds/w1').open, false, 'the old world takes nobody new');
-  assert.equal(doc('players/E').world, 'seaside-1');
+  assert.equal(doc('players/E').world, 'world-2');
+  // The same for a one-region world of the second release, through recovery.
+  store.set('worlds/mountains-1', { data: { region: 'mountains', name: 'Mountains 1', seq: 1, open: true, members: 1, day: 0, startDay: 0 }, updateTime: 1 });
+  store.set('worlds/mountains-1/forts/wolfden', { data: { id: 'wolfden', name: 'Wolfden', region: 'mountains', x: -3, z: -41, neighbors: [], owner: 'F', lock: null, retry: {} }, updateTime: 1 });
+  store.set('worlds/mountains-1/members/F', { data: { uid: 'F', name: 'Fadi', gold: 100, forts: 1 }, updateTime: 1 });
+  register('F', 'Fadi', 'mountains'); online('F'); store.get('players/F').data.world = 'mountains-1';
+  assert.equal((await call('recoverPlayer', 'F')).worldId, 'world-2');
+  assert.equal(fort('mountains-1', 'wolfden').owner, 'guard'); assert.equal(doc('worlds/mountains-1').open, false);
   assert.equal((await call('joinWorld', 'E')).joined, false);
 });
 

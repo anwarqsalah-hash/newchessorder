@@ -1,18 +1,18 @@
 # Persistent multiplayer worlds
 
 This replaces the earlier "online realm" plan (one growing map with a fort per player). Real players now share
-**worlds of one region each, with exactly 10 forts**, kept by the server, where every conquest is a real chess game.
+**worlds of 30 forts, 10 in each region**, kept by the server, where every conquest is a real chess game.
 
 ## Rules
 
-- A world is one region (Mountains, Seaside or Desert) with 10 forts: the region's six single-player forts plus four
-  more on the same ground, linked by 15 roads, so every fort is reachable and none is a dead end. Players join a world
-  of their homeland; up to 10 hold land in a world.
+- A world shows all three regions with 10 forts each: every region's six single-player forts plus four more on the
+  same ground. 15 roads inside each region and 7 across the borders link them, so every fort is reachable and none is
+  a dead end. Players of every homeland share a world; up to 30 hold land in it.
 - Unclaimed forts are neutral, held by AI **guards** (rating 900). Each new player takes one free neutral fort,
-  as far from other players as possible.
-- A world is full when every fort is held or 10 players hold land. The next player of that homeland opens a new
-  world (Mountains 2, …); existing worlds are never reset. The first mixed-region worlds (w1) are retired: a player
-  still in one is moved to their homeland's world, and their forts there go back to the guards.
+  in their homeland if one is free, as far from other players as possible.
+- A world is full when every fort is held. The next player opens a new world (World 2, …); existing worlds are
+  never reset. Earlier kinds of world (w1 with 10 mixed forts, then one world per region) are retired: a player still
+  in one is moved to a current world, and their forts there go back to the guards.
 - **Losing the chess game loses a fort.** The attacker commits one of their forts bordering the contested fort.
   - Attacker wins: the contested fort is theirs.
   - Defender wins: the attacker's committed fort goes to the defender.
@@ -40,7 +40,7 @@ This replaces the earlier "online realm" plan (one growing map with a fort per p
 
 | Path | Holds |
 |---|---|
-| `worlds/{w}` | region, name, seq, open, members, day, startDay (id `<region>-<n>`) |
+| `worlds/{w}` | layout (`full`), name, seq, open, members, day, startDay (id `world-<n>`) |
 | `worlds/{w}/forts/{id}` | name, region, x, z, capital, neighbors, owner (uid or `guard`), lock, retry |
 | `worlds/{w}/members/{uid}` | name, color, emblem, rating, homeland, gold, forts, landless |
 | `worlds/{w}/challenges/{id}` | attacker, defender, target, from, status, offer, proposedTime, scheduledFor, game, history, outcome |

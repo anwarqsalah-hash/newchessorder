@@ -5,7 +5,7 @@
 //           the result and the rating change for both players, once, on the server.
 //  sweep    runs every 10 minutes. It ends abandoned games whose clock has run out, expires challenges nobody
 //           answered within 15 minutes, and deletes games that nobody joined within two days.
-//  worlds   persistent multiplayer worlds of 10 forts (worlds-api.js): joinWorld, recoverPlayer, createChallenge,
+//  worlds   persistent multiplayer worlds of 30 forts (worlds-api.js): joinWorld, recoverPlayer, createChallenge,
 //           respondToChallenge, proposeTreaty, respondToNegotiation, endAlliance, dailyWorldUpdate. The referee applies
 //           each world battle's result once, and plays the guards' moves in battles against neutral forts.
 //

@@ -35,31 +35,36 @@ t('ratings match the browser formula', () => {
   assert.equal(outcomeOf('void', 'w'), null); assert.equal(outcomeOf('draw', 'b'), 'draw');
 });
 // ---------------- multiplayer worlds ----------------
-const world = owners => { const f = W.newWorldForts('mountains'); for (const [id, o] of Object.entries(owners)) f[id].owner = o; return f; };
-t('each region\'s world has exactly 10 forts of that region, all reachable, each with 2+ roads, on their own ground', () => {
+const world = owners => { const f = W.newWorldForts(); for (const [id, o] of Object.entries(owners)) f[id].owner = o; return f; };
+t('a world has 30 forts, 10 per region, all reachable, each with 2+ roads, on their own ground', () => {
+  const f = W.newWorldForts(), list = Object.values(f);
+  assert.equal(list.length, 30); assert.ok(W.connected(f));
   for (const region of ['mountains', 'seaside', 'desert']) {
-    const f = W.newWorldForts(region), list = Object.values(f);
-    assert.equal(list.length, 10); assert.ok(W.connected(f), region);
-    assert.ok(list.every(x => x.region === region && x.neighbors.length >= 2 && x.owner === W.GUARD), region);
-    assert.ok(list.every(x => groundRegion(x.x, x.z) === region), region);
-    assert.equal(list.filter(x => x.capital).length, 1);
-    for (const x of list) for (const n of x.neighbors) assert.ok(f[n].neighbors.includes(x.id));
-    for (const x of list) for (const y of list) if (x !== y) assert.ok(Math.hypot(x.x - y.x, x.z - y.z) >= 9, `${x.id} too close to ${y.id}`);
+    const mine = list.filter(x => x.region === region);
+    assert.equal(mine.length, 10, region); assert.equal(mine.filter(x => x.capital).length, 1, region);
+    assert.ok(W.connected(W.newWorldForts(region)), `${region} is connected on its own`);
+    assert.ok(mine.some(x => x.neighbors.some(n => f[n].region !== region)), `${region} has a road to another region`);
   }
-  assert.equal(W.worldId('seaside', 2), 'seaside-2'); assert.equal(W.worldName('seaside', 2), 'Seaside 2');
+  assert.ok(list.every(x => x.neighbors.length >= 2 && x.owner === W.GUARD));
+  assert.ok(list.every(x => groundRegion(x.x, x.z) === x.region));
+  for (const x of list) for (const n of x.neighbors) assert.ok(f[n].neighbors.includes(x.id));
+  for (const x of list) for (const y of list) if (x !== y) assert.ok(Math.hypot(x.x - y.x, x.z - y.z) >= 9, `${x.id} too close to ${y.id}`);
+  assert.equal(W.worldId(2), 'world-2'); assert.equal(W.worldName(2), 'World 2');
   assert.throws(() => W.newWorldForts('moon'));
 });
-t('new players take a free fort away from other players', () => {
-  const f = W.newWorldForts('desert');
-  const a = W.pickStartFort(f, 'desert'); f[a].owner = 'a';
-  const b = W.pickStartFort(f, 'desert'); assert.ok(b !== a && !f[a].neighbors.includes(b));
+t('new players take a free fort in their homeland, away from other players', () => {
+  const f = W.newWorldForts();
+  const a = W.pickStartFort(f, 'desert'); assert.equal(f[a].region, 'desert'); f[a].owner = 'a';
+  const b = W.pickStartFort(f, 'desert'); assert.equal(f[b].region, 'desert'); assert.ok(b !== a && !f[a].neighbors.includes(b));
+  for (const x of Object.values(f)) if (x.region === 'seaside') x.owner = 'p';
+  assert.notEqual(f[W.pickStartFort(f, 'seaside')].region, 'seaside'); // homeland full: a free fort elsewhere
 });
-t('a world is full when every fort is held or 10 players hold land', () => {
-  const f = W.newWorldForts('seaside'); let i = 0;
+t('a world is full when every fort is held', () => {
+  const f = W.newWorldForts(); let i = 0;
   for (const x of Object.values(f)) { assert.ok(W.hasRoom(f)); x.owner = 'p' + i++; }
   assert.equal(W.hasRoom(f), false);
   const g = world({ eaglecrag: 'a', frostgate: 'a' }); assert.equal(W.hasRoom(g), true);
-  const locked = W.newWorldForts('desert'); Object.values(locked).forEach(x => { x.lock = 'c1'; }); assert.equal(W.hasRoom(locked), false);
+  const locked = W.newWorldForts(); Object.values(locked).forEach(x => { x.lock = 'c1'; }); assert.equal(W.hasRoom(locked), false);
 });
 t('a challenge needs a bordering fort of your own and no treaty', () => {
   const f = world({ eaglecrag: 'a', frostgate: 'b', ironpeak: 'b' }), now = 1e12;

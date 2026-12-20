@@ -2,8 +2,9 @@
 // results and the guards' moves). The rules themselves are pure, in world.js.
 //
 // Data (all written only here; browsers may only read, see firestore.rules):
-//   worlds/{w}                      region, name, seq, open, members, day (server day number), startDay, createdAt
-//                                   (id '<region>-<n>'; the first worlds, w1…, mixed regions and are retired)
+//   worlds/{w}                      layout ('full'), name, seq, open, members, day (server day number), startDay, createdAt
+//                                   (id 'world-<n>', 30 forts of all three regions; earlier kinds of world, 'w1'… and
+//                                   '<region>-<n>', have no layout and are retired)
 //   worlds/{w}/forts/{fortId}       name, region, x, z, capital, neighbors, owner (uid | 'guard'), lock (challenge id), retry {uid: ms}
 //   worlds/{w}/members/{uid}        name, color, emblem, rating, homeland, gold, forts, landless, joinedAt
 //   worlds/{w}/challenges/{id}      attacker, defender, target, from, status, offer, proposedTime, scheduledFor, game, history, outcome
@@ -58,29 +59,27 @@ async function profileOf(uid) {
 const allForts = async (tx, w) => { const s = await tx.get(col(w, 'forts')); const f = {}; s.forEach(d => { f[d.id] = d.data(); }); return f; };
 
 // ---------------- joining ----------------
-// Puts the player in a world of their homeland: the one they already belong to, else the first with room, else a new
-// one. A player still in one of the first mixed-region worlds (no region) is moved out of it first.
+// Puts the player in a world: the one they already belong to, else the first with room, else a new one. A player
+// still in a retired kind of world (no layout) is moved out of it first.
 export const joinWorld = onCall(async req => { const uid = signedIn(req); return join(uid, await profileOf(uid)); });
 async function join(uid, prof) {
-  const region = W.isRegion(prof.homeland) ? prof.homeland : 'mountains';
   const pRef = db().doc(`players/${uid}`), cur = (await pRef.get()).get('world');
   if (cur && (await col(cur, 'members').doc(uid).get()).exists) {
     const w = await wref(cur).get();
-    if (w.get('region') === region) return { worldId: cur, joined: false };
+    if (w.get('layout') === W.LAYOUT) return { worldId: cur, joined: false };
     await leave(uid, prof, cur);
   }
-  const open = await db().collection('worlds').where('region', '==', region).where('open', '==', true).get();
+  const open = await db().collection('worlds').where('layout', '==', W.LAYOUT).where('open', '==', true).get();
   for (const d of open.docs.sort((a, b) => a.get('seq') - b.get('seq'))) {
     const fortId = await db().runTransaction(tx => takeFort(tx, d.id, uid, prof, true));
     if (fortId) return { worldId: d.id, fortId, joined: true };
   }
-  // Every world of this region is full: open a new one. The counter makes two players opening worlds at once get
-  // different ones.
+  // Every world is full: open a new one. The counter makes two players opening worlds at once get different ones.
   const worldId = await db().runTransaction(async tx => {
-    const cRef = db().doc('worldMeta/counter'), c = await tx.get(cRef), seq = (c.get(region) || 0) + 1, id = W.worldId(region, seq);
-    tx.set(cRef, { [region]: seq }, { merge: true });
-    tx.set(wref(id), { region, name: W.worldName(region, seq), seq, open: true, members: 0, day: W.dayNumber(), startDay: W.dayNumber(), createdAt: FieldValue.serverTimestamp() });
-    for (const f of Object.values(W.newWorldForts(region))) tx.set(col(id, 'forts').doc(f.id), f);
+    const cRef = db().doc('worldMeta/counter'), c = await tx.get(cRef), seq = (c.get(W.LAYOUT) || 0) + 1, id = W.worldId(seq);
+    tx.set(cRef, { [W.LAYOUT]: seq }, { merge: true });
+    tx.set(wref(id), { layout: W.LAYOUT, name: W.worldName(seq), seq, open: true, members: 0, day: W.dayNumber(), startDay: W.dayNumber(), createdAt: FieldValue.serverTimestamp() });
+    for (const f of Object.values(W.newWorldForts())) tx.set(col(id, 'forts').doc(f.id), f);
     return id;
   });
   const fortId = await db().runTransaction(tx => takeFort(tx, worldId, uid, prof, true));
@@ -94,8 +93,8 @@ async function leave(uid, prof, w) {
   await db().runTransaction(async tx => {
     const [world, forts, mem] = await Promise.all([tx.get(wref(w)), allForts(tx, w), tx.get(col(w, 'members').doc(uid))]);
     for (const f of W.fortsOf(forts, uid)) if (!f.lock) { f.owner = W.GUARD; tx.update(col(w, 'forts').doc(f.id), { owner: W.GUARD }); }
-    // A retired mixed-region world takes nobody new; a region's world with a fort freed has room again.
-    if (world.exists) tx.update(wref(w), { members: FieldValue.increment(mem.exists ? -1 : 0), open: !!world.get('region') && W.hasRoom(forts) });
+    // A retired kind of world takes nobody new; a current world with a fort freed has room again.
+    if (world.exists) tx.update(wref(w), { members: FieldValue.increment(mem.exists ? -1 : 0), open: world.get('layout') === W.LAYOUT && W.hasRoom(forts) });
     if (mem.exists) tx.delete(mem.ref);
     tx.update(db().doc(`players/${uid}`), { world: FieldValue.delete() });
     event(tx, w, 'left', `${prof.name} left this world.`, [uid]);
@@ -125,8 +124,8 @@ async function takeFort(tx, w, uid, prof, isNew) {
 export const recoverPlayer = onCall(async req => {
   const uid = signedIn(req), prof = await profileOf(uid);
   const cur = (await db().doc(`players/${uid}`).get()).get('world');
-  // A player whose world is not of their homeland (one of the first mixed worlds) is moved to one that is.
-  if (cur && (await wref(cur).get()).get('region') !== (W.isRegion(prof.homeland) ? prof.homeland : 'mountains')) return join(uid, prof);
+  // A player in a retired kind of world is moved to a current one.
+  if (cur && (await wref(cur).get()).get('layout') !== W.LAYOUT) return join(uid, prof);
   if (cur) {
     const forts = {}; (await col(cur, 'forts').get()).forEach(d => { forts[d.id] = d.data(); });
     if (W.fortsOf(forts, uid).length) return { worldId: cur, joined: false };
