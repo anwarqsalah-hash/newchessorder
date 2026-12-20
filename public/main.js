@@ -1581,7 +1581,7 @@ function replayOnline(g, instant, draw = true) {
     if (!m) {
       B.online.illegal = true;
       if (g.status === 'active') O.endGame(g, 'void', 'illegal move').catch(() => {});
-      toast('Your opponent sent a move that is not legal. The game is stopped without a result.', 'alert');
+      toast('Your opponent sent a move that is not legal. The game is stopped while the referee checks it.', 'alert');
       return false;
     }
     if (!instant && k === fresh.length - 1 && !B.animating) applyMove(m);
@@ -1630,8 +1630,23 @@ function onlineSnapshot(g) {
   B.clocks = { ...g.clocks };
   B.offerPlies = new Set(g.offerPlies || []);
   if (g.drawOffer === B.ai && prevOffer !== B.ai && g.status === 'active') toast(`${g.names[B.ai]} offers a draw.`);
-  if (g.status === 'over') return finishOnline(g);
+  if (g.status === 'over') {
+    // A browser that sees an illegal move can only stop the game ('void'); the server referee then gives the win to
+    // the other side (functions/referee.js) and marks the game with a 'referee' note. Wait for that verdict.
+    if (g.result === 'void' && g.reason === 'illegal move' && !g.referee) return awaitReferee(g);
+    clearTimeout(L.refTimer);
+    return finishOnline(g);
+  }
   renderBattle();
+}
+
+const REFEREE_WAIT_MS = 20000;
+function awaitReferee(g) {
+  const L = B.online;
+  B.thinking = false; renderBattle();
+  if (L.refTimer) return;
+  const token = B;
+  L.refTimer = setTimeout(() => { if (B === token && !B.over) finishOnline(L.g || g); }, REFEREE_WAIT_MS);
 }
 
 function onlinePlayerMove(m, asked = false) {
@@ -1701,7 +1716,13 @@ function onlineClockTick() {
   O.endGame(L.g, canMate(B.game.st.b, winner) ? winner : 'draw', 'time').catch(() => {});
 }
 
-const onlineReason = g => (g.reason === 'time' && g.result === 'draw' ? 'time, but the opponent could not checkmate by any series of legal moves' : g.reason);
+function onlineReason(g, won) {
+  if (g.reason === 'time' && g.result === 'draw') return 'time, but the opponent could not checkmate by any series of legal moves';
+  if (g.reason === 'illegal move') return won ? 'your opponent’s illegal move' : 'an illegal move: the referee found that a move sent from your side was not legal';
+  if (g.reason === 'false claim') return won ? 'your opponent’s false claim: the ending they declared was not true' : 'a false claim: the referee found that the ending declared from your side was not true';
+  if (g.reason === 'false illegal-move report') return won ? 'your opponent’s false report of an illegal move' : 'a false report: the referee found that every move was legal';
+  return g.reason;
+}
 
 async function finishOnline(g) {
   if (B.over) return;
@@ -1711,12 +1732,11 @@ async function finishOnline(g) {
   let title, line, kind = '';
   if (r === 'void') {
     title = 'Game stopped';
-    line = g.reason === 'aborted' ? 'The game was aborted before both players had moved. Ratings are unchanged.' : 'An illegal move was detected, so the game ends without a result. Ratings are unchanged.';
+    line = g.reason === 'aborted' ? 'The game was aborted before both players had moved. Ratings are unchanged.' : 'An illegal move was detected and the game was stopped. The referee has not given its verdict yet; the result and ratings will appear under Your games in Play online.';
   } else if (r === 'draw') { title = 'Draw'; line = `Drawn by ${onlineReason(g)}.`; }
-  else if (r === side) { title = 'You won'; kind = 'win'; line = `Victory by ${onlineReason(g)}.`; }
-  else { title = 'You lost'; kind = 'loss'; line = `Defeat by ${onlineReason(g)}.`; }
-  if (B.online.illegal && r !== 'void') line += ' Your opponent’s last move was not legal, so this result is not recorded on your profile.';
-  else if (r !== 'void') {
+  else if (r === side) { title = 'You won'; kind = 'win'; line = `Victory by ${onlineReason(g, true)}.`; }
+  else { title = 'You lost'; kind = 'loss'; line = `Defeat by ${onlineReason(g, false)}.`; }
+  if (r !== 'void') {
     try {
       const res = await O.applyResult(g);
       if (res) { line += ` Your rating is now ${res.rating} (${res.delta >= 0 ? '+' : ''}${res.delta}).`; ON.profile = await O.getProfile(); }

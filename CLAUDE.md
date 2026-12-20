@@ -93,7 +93,7 @@ The rules talk about a map of **tiles** grouped into **districts** of 5 with **c
 - `engine.js` in `functions/` is a copy made by `sync-engine.mjs` before every deploy (the `predeploy` hook in `firebase.json`). Change chess rules in `public/engine.js` only, never in the copy.
 - After changing `referee.js`, run `node test.js` in `functions/` and update the checks if a rule changed on purpose.
 - The server's writes bypass `firestore.rules`, so each one changes only the fields it must and uses a `lastUpdateTime` precondition.
-- `public/main.js#finishOnline` still describes an illegal move as "no result"; the referee now records a loss for the sender. Update that text when touching online endings.
+- A browser that sees an illegal move can only end the game as `void`/`illegal move`; the referee then gives the win to the other side and adds a `referee` note to the game. `main.js#onlineSnapshot` waits for that note (`awaitReferee`, up to `REFEREE_WAIT_MS`) before showing the result, so the screen shows the server's verdict. Every game the referee rewrites carries `referee`.
 
 ## Persistence
 - Single-player save: `localStorage['nco-save-v1']` (whole `S` as JSON). `upgradeSave` back-fills fields for older saves: when adding fields to the world state, add a migration there.
