@@ -1,7 +1,8 @@
 // Checks the referee's judgement without Firebase: run `node test.js` inside the functions folder.
 import assert from 'node:assert/strict';
 import { judge, flagged, flagVerdict, ratingDelta, outcomeOf } from './referee.js';
-import { seedForts, planJoin, groundRegion, COMPUTER } from './realm.js';
+import * as W from './world.js';
+const { groundRegion } = W;
 
 const game = (moves, extra = {}) => ({ status: 'active', moves, turn: moves.length % 2 ? 'b' : 'w', result: '', reason: '',
   white: 'W', black: 'B', ratings: { w: 1200, b: 1200 }, clocks: { w: 300000, b: 300000 }, ...extra });
@@ -33,46 +34,70 @@ t('ratings match the browser formula', () => {
   assert.equal(ratingDelta(g, 'w', 'w'), 8); assert.equal(ratingDelta(g, 'b', 'w'), -8);
   assert.equal(outcomeOf('void', 'w'), null); assert.equal(outcomeOf('draw', 'b'), 'draw');
 });
-// ---------------- the online realm ----------------
-const realmAfter = joins => {
-  let state = { forts: seedForts(), meta: {} };
-  const regions = ['mountains', 'seaside', 'desert'];
-  for (let i = 0; i < joins; i++) {
-    const plan = planJoin(state, { uid: 'u' + i, homeland: regions[i % 3] });
-    state = { forts: { ...state.forts, ...plan.forts }, meta: plan.meta };
-  }
-  return state;
-};
-t('the realm starts with 18 computer forts, all linked', () => {
-  const f = Object.values(seedForts());
-  assert.equal(f.length, 18); assert.ok(f.every(x => x.owner === COMPUTER && x.neighbors.length >= 2));
+// ---------------- multiplayer worlds ----------------
+const world = owners => { const f = W.newWorldForts(); for (const [id, o] of Object.entries(owners)) f[id].owner = o; return f; };
+t('a world has exactly 10 forts, all reachable, each with at least 2 roads, on their own ground', () => {
+  const f = W.newWorldForts(), list = Object.values(f);
+  assert.equal(list.length, 10); assert.ok(W.connected(f));
+  assert.ok(list.every(x => x.neighbors.length >= 2 && x.owner === W.GUARD));
+  assert.ok(list.every(x => groundRegion(x.x, x.z) === x.region));
+  for (const x of list) for (const n of x.neighbors) assert.ok(f[n].neighbors.includes(x.id));
 });
-t('joining gives one home fort in the homeland, next to other forts', () => {
-  const s = realmAfter(0), plan = planJoin(s, { uid: 'a', homeland: 'seaside' }), f = plan.forts[plan.fortId];
-  assert.equal(f.owner, 'a'); assert.equal(f.home, true); assert.equal(f.region, 'seaside'); assert.equal(groundRegion(f.x, f.z), 'seaside');
-  assert.ok(f.neighbors.length >= 2); assert.ok(f.neighbors.every(n => plan.forts[n].neighbors.includes(f.id)));
+t('new players take a free fort in their homeland, away from other players', () => {
+  const f = W.newWorldForts();
+  const a = W.pickStartFort(f, 'desert'); assert.equal(f[a].region, 'desert'); f[a].owner = 'a';
+  const b = W.pickStartFort(f, 'desert'); assert.equal(f[b].region, 'desert'); assert.ok(!f[a].neighbors.includes(b));
 });
-t('joining twice changes nothing', () => {
-  const s = realmAfter(1); assert.equal(planJoin(s, { uid: 'u0', homeland: 'mountains' }), null);
+t('a world is full when every fort is held or 10 players hold land', () => {
+  const f = W.newWorldForts(); let i = 0;
+  for (const x of Object.values(f)) { assert.ok(W.hasRoom(f)); x.owner = 'p' + i++; }
+  assert.equal(W.hasRoom(f), false);
+  const g = world({ eaglecrag: 'a', frostgate: 'a' }); assert.equal(W.hasRoom(g), true);
+  const locked = W.newWorldForts(); Object.values(locked).forEach(x => { x.lock = 'c1'; }); assert.equal(W.hasRoom(locked), false);
 });
-t('every second player adds a computer fort', () => {
-  const s = realmAfter(4), f = Object.values(s.forts);
-  assert.equal(f.filter(x => x.owner !== COMPUTER).length, 4); assert.equal(f.filter(x => x.owner === COMPUTER).length, 20);
+t('a challenge needs a bordering fort of your own and no treaty', () => {
+  const f = world({ eaglecrag: 'a', frostgate: 'b', sunfort: 'b' }), now = 1e12;
+  assert.equal(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', now }), null);
+  assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'sunfort', from: 'eaglecrag', now }), /does not border/);
+  assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'stonehelm', now }), /fort you hold/);
+  assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', alliances: { [W.pairId('a', 'b')]: {} }, now }), /allied/);
+  assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', truces: { [W.pairId('b', 'a')]: { until: now + 1 } }, now }), /truce/);
+  assert.equal(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', truces: { [W.pairId('b', 'a')]: { until: now - 1 } }, now }), null);
+  f.frostgate.lock = 'x'; assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', now }), /contested/);
+  f.frostgate.lock = null; f.eaglecrag.lock = 'y'; assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', now }), /committed/);
 });
-t('60 players fit, spaced apart, each on their own region\'s ground', () => {
-  const f = Object.values(realmAfter(60).forts);
-  assert.equal(f.length, 18 + 60 + 30);
-  for (const a of f) {
-    assert.equal(a.region, groundRegion(a.x, a.z), `${a.id} on wrong ground`);
-    for (const b of f) if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.z - b.z) >= 7 - 1e-9, `${a.id} too close to ${b.id}`);
-  }
+t('losing the chess game loses exactly the committed fort', () => {
+  const ch = { attacker: 'a', defender: 'b', target: 'frostgate', from: 'eaglecrag' };
+  const f = world({ eaglecrag: 'a', stonehelm: 'a', frostgate: 'b', cedarpass: 'b' });
+  f.eaglecrag.lock = f.frostgate.lock = 'c1';
+  const win = W.battleChanges(f, ch, 'attacker');
+  assert.deepEqual(win.patch.frostgate, { lock: null, owner: 'a' }); assert.deepEqual(win.patch.eaglecrag, { lock: null });
+  assert.deepEqual(win.moved, { fort: 'frostgate', from: 'b', to: 'a' });
+  const loss = W.battleChanges(f, ch, 'defender');
+  assert.deepEqual(loss.patch.eaglecrag, { lock: null, owner: 'b' }); assert.deepEqual(loss.patch.frostgate, { lock: null });
+  const draw = W.battleChanges(f, ch, 'draw'); assert.equal(draw.moved, null);
+  assert.ok(Object.values(draw.patch).every(p => Object.keys(p).join() === 'lock'));
+  assert.equal(Object.keys(win.patch).length, 2); // stonehelm and cedarpass are never touched
 });
-t('a full region refuses the player and adds no computer fort', () => {
-  let state = { forts: seedForts(), meta: {} }, full = false;
-  for (let i = 0; i < 200 && !full; i++) {
-    try { const p = planJoin(state, { uid: 'm' + i, homeland: 'mountains' }); state = { forts: { ...state.forts, ...p.forts }, meta: p.meta }; }
-    catch (e) { assert.equal(e.message, 'region-full'); full = true; }
-  }
-  assert.ok(full);
+t('against the guards a loss only costs a wait', () => {
+  const f = world({ eaglecrag: 'a' }), ch = { attacker: 'a', defender: W.GUARD, target: 'frostgate', from: 'eaglecrag' }, now = 1e12;
+  const loss = W.battleChanges(f, ch, 'defender', now);
+  assert.equal(loss.moved, null); assert.equal(loss.patch.frostgate['retry.a'], now + W.RULES.guardRetryHours * 3600000);
+  f.frostgate.retry = { a: now + 5 };
+  assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', now }), /guards/);
+  assert.deepEqual(W.battleChanges(f, ch, 'attacker', now).moved, { fort: 'frostgate', from: W.GUARD, to: 'a' });
 });
-console.log(`\nAll ${n} referee and realm checks passed.`);
+t('battle outcome reads the attacker from the game', () => {
+  assert.equal(W.battleOutcome({ result: 'w', white: 'a', black: 'b', attacker: 'a' }), 'attacker');
+  assert.equal(W.battleOutcome({ result: 'w', white: 'b', black: 'a', attacker: 'a' }), 'defender');
+  assert.equal(W.battleOutcome({ result: 'draw', attacker: 'a' }), 'draw');
+  assert.equal(W.battleOutcome({ result: 'void', attacker: 'a' }), 'void');
+});
+t('income, offers and the day number', () => {
+  assert.deepEqual(W.dailyIncome(world({ eaglecrag: 'a', frostgate: 'a', sunfort: 'b' })), { a: 40, b: 20 });
+  assert.equal(W.offerProblem({ kind: 'tribute', gold: 50 }, 100), null);
+  assert.match(W.offerProblem({ kind: 'tribute', gold: 51 }, 100), /capped/);
+  assert.match(W.offerProblem({ kind: 'truce', days: 30 }, 0), /truce lasts/);
+  assert.equal(W.dayNumber(Date.UTC(2026, 0, 1, 23)), 0); assert.equal(W.dayNumber(Date.UTC(2026, 0, 2)), 1);
+});
+console.log(`\nAll ${n} referee and world checks passed.`);

@@ -35,3 +35,14 @@ jobs:
           printf '%s' "$SERVICE_ACCOUNT" > "$RUNNER_TEMP/key.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/key.json"
           npx --yes firebase-tools@latest deploy --only functions,firestore:rules --project ncotestas --non-interactive --force
+
+      # Live presence (Realtime Database). Skipped without failing the deploy until the database is created
+      # in the Firebase console (Build > Realtime Database).
+      - name: Deploy the presence rules
+        continue-on-error: true
+        env:
+          SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_NCOTESTAS }}
+        run: |
+          printf '%s' "$SERVICE_ACCOUNT" > "$RUNNER_TEMP/key.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/key.json"
+          npx --yes firebase-tools@latest deploy --only database --project ncotestas --non-interactive --force
