@@ -41,7 +41,24 @@ button{font:inherit;color:inherit}
 .flabel .emb svg{width:12px;height:12px;margin-top:-2px}
 .flabel b{font-weight:600}
 .flabel i.live{width:8px;height:8px;background:#5fd38a;box-shadow:0 0 0 2px rgba(95,211,138,.3)}
-.in-realm #bRealm{border-color:var(--brass);color:var(--brass)}
+.in-world #bRealm{border-color:var(--brass);color:var(--brass)}
+i.pres{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none;box-shadow:0 0 0 2px rgba(0,0,0,.25);vertical-align:middle}
+.flabel i.pres{width:8px;height:8px}
+.flabel.flash{animation:fflash .6s ease-in-out 5;border-color:var(--brass)}
+@keyframes fflash{50%{background:rgba(214,174,85,.65);transform-origin:center}}
+.list{display:grid;gap:6px}
+.row-btn{display:flex;gap:10px;align-items:center;text-align:left;width:100%;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:rgba(242,236,221,.04);color:inherit;font:inherit;cursor:pointer}
+div.row-btn{cursor:default}
+.row-btn svg{width:20px;height:20px;flex:none}
+.row-btn:hover:not(div){background:rgba(242,236,221,.09)}
+.plist{display:grid;gap:4px;max-height:60vh;overflow:auto}
+.prow{display:flex;gap:10px;align-items:center;width:100%;padding:8px 10px;border-radius:10px;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.prow:hover{background:rgba(242,236,221,.07)}
+.prow .pn{display:flex;flex-direction:column;min-width:0;flex:1}
+.prow .ps{display:flex;gap:6px;align-items:center;font-size:13px;text-align:right}
+.feed li{margin:6px 0}
+@media (max-width:900px){.in-world #dock{flex-wrap:wrap;padding:8px}.in-world #dock .hint{flex:1 1 100%}.in-world #dockActs{flex-wrap:wrap;width:100%}.in-world #dockActs .btn{flex:1 1 auto}}
+@media (max-width:640px){.prow .ps .mute{display:none}}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .flabel.target{border-color:rgba(216,69,47,.8)}
 .flabel.sel{background:var(--brass);color:#1b1608}

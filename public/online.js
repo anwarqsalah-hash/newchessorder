@@ -18,7 +18,10 @@ export async function init() {
   const app = A.initializeApp(firebaseConfig);
   const auth = Au.getAuth(app);
   const db = F.getFirestore(app);
-  fb = { app, auth, db, Au, F };
+  // Local testing against the Firebase Emulator Suite (firebase emulators:start): open the game with ?emu on localhost.
+  const emu = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && new URLSearchParams(location.search).has('emu');
+  if (emu) { Au.connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true }); F.connectFirestoreEmulator(db, '127.0.0.1', 8080); }
+  fb = { app, auth, db, Au, F, emu };
   return fb;
 }
 
@@ -33,7 +36,7 @@ export const setAuthLanguage = () => { if (fb) fb.auth.languageCode = lang(); };
 export const signInEmail = (email, pass) => fb.Au.signInWithEmailAndPassword(fb.auth, email, pass);
 export const signUpEmail = (email, pass) => fb.Au.createUserWithEmailAndPassword(fb.auth, email, pass);
 export const resetPassword = email => { fb.auth.languageCode = lang(); return fb.Au.sendPasswordResetEmail(fb.auth, email); };
-export const signOut = () => fb.Au.signOut(fb.auth);
+export const signOut = () => { stopPresence(true); return fb.Au.signOut(fb.auth); };
 
 // Plain-language messages for the sign-in errors people actually hit, in the chosen language.
 export function authError(e) {
@@ -257,26 +260,106 @@ export async function applyResult(g) {
   return { outcome, delta, rating: p.rating + delta };
 }
 
-// ---------- the online realm: realmForts/{id}, one map shared by every player ----------
-// Browsers only read the realm; joining goes through the server function joinRealm (functions/index.js),
-// which places the player's home fort. Its region must match REGION in functions/index.js.
+// ---------- persistent multiplayer worlds: worlds/{w} (functions/worlds-api.js) ----------
+// Browsers only read the worlds; every change goes through a server function, which checks it and applies it in
+// one transaction. FUNCTIONS_REGION must match REGION in functions/index.js.
 const FUNCTIONS_REGION = 'me-central1';
 let callables = null;
 async function callable(name) {
   if (!callables) {
     const Fn = await import(`${SDK}/firebase-functions.js`);
-    callables = { Fn, fns: Fn.getFunctions(fb.app, FUNCTIONS_REGION) };
+    const fns = Fn.getFunctions(fb.app, FUNCTIONS_REGION);
+    if (fb.emu) Fn.connectFunctionsEmulator(fns, '127.0.0.1', 5001);
+    callables = { Fn, fns };
   }
   return callables.Fn.httpsCallable(callables.fns, name);
 }
-// Takes your place in the realm (a home fort in your homeland) if you have none yet. Returns { fortId, joined }.
-export async function joinRealm() { return (await (await callable('joinRealm'))({})).data; }
+const call = async (name, data = {}) => (await (await callable(name))(data)).data;
+// Server errors arrive as "functions/failed-precondition" etc. with the server's own plain message.
+export const callError = e => e?.message || String(e);
 
-// Every fort of the realm, live: cb({ id: fort }).
-export const watchRealmForts = (cb, onErr) => fb.F.onSnapshot(fb.F.collection(fb.db, 'realmForts'), snap => {
-  const forts = {}; snap.forEach(d => { forts[d.id] = { id: d.id, ...d.data() }; }); cb(forts);
-}, onErr);
-// Every registered player's banner and presence, live: cb({ uid: { name, color, emblem, homeland, level, lastSeen } }).
-export const watchRealmPlayers = (cb, onErr) => fb.F.onSnapshot(fb.F.query(fb.F.collection(fb.db, 'realms'), fb.F.limit(500)), snap => {
+export const joinWorld = () => call('joinWorld');
+export const recoverPlayer = () => call('recoverPlayer');
+export const createChallenge = (worldId, target, from) => call('createChallenge', { worldId, target, from });
+// action: accept | decline | cancel | offer | acceptOffer | rejectOffer | proposeTime | acceptTime | start
+export const respondToChallenge = (worldId, challengeId, action, extra = {}) => call('respondToChallenge', { worldId, challengeId, action, ...extra });
+export const proposeTreaty = (worldId, to, kind, days) => call('proposeTreaty', { worldId, to, kind, days });
+// action: accept | reject | counter | withdraw
+export const respondToNegotiation = (worldId, negotiationId, action, days) => call('respondToNegotiation', { worldId, negotiationId, action, days });
+export const endAlliance = (worldId, them) => call('endAlliance', { worldId, with: them });
+
+// Live view of one world. on(kind, data, changes) is called with kind = world | forts | members | challenges |
+// negotiations | truces | alliances | events, data as { id: doc }, and changes as [{ type, id }] since the last call.
+export function watchWorld(w, on, onErr = () => {}) {
+  const F = fb.F, sub = name => F.collection(fb.db, 'worlds', w, name), unsubs = [];
+  const watch = (q, kind) => unsubs.push(F.onSnapshot(q, snap => {
+    const data = {}; snap.forEach(d => { data[d.id] = { id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }; });
+    on(kind, data, snap.docChanges().map(c => ({ type: c.type, id: c.doc.id })));
+  }, onErr));
+  unsubs.push(F.onSnapshot(F.doc(fb.db, 'worlds', w), s => on('world', s.exists() ? { id: s.id, ...s.data() } : null, []), onErr));
+  watch(sub('forts'), 'forts');
+  watch(sub('members'), 'members');
+  watch(F.query(sub('challenges'), F.where('status', 'in', ['pending', 'negotiating', 'accepted', 'playing'])), 'challenges');
+  watch(F.query(sub('negotiations'), F.where('status', '==', 'pending')), 'negotiations');
+  watch(sub('truces'), 'truces');
+  watch(sub('alliances'), 'alliances');
+  watch(F.query(sub('events'), F.orderBy('at', 'desc'), F.limit(30)), 'events');
+  return () => unsubs.forEach(u => u());
+}
+// Every registered player's profile (rating, world) and registration (homeland, last seen), live.
+export const watchPlayers = (cb, onErr) => fb.F.onSnapshot(fb.F.query(fb.F.collection(fb.db, 'players'), fb.F.limit(300)), snap => {
   const players = {}; snap.forEach(d => { players[d.id] = { id: d.id, ...d.data() }; }); cb(players);
 }, onErr);
+export const watchRealms = (cb, onErr) => fb.F.onSnapshot(fb.F.query(fb.F.collection(fb.db, 'realms'), fb.F.limit(300)), snap => {
+  const realms = {}; snap.forEach(d => { realms[d.id] = { id: d.id, ...d.data() }; }); cb(realms);
+}, onErr);
+
+// ---------- live presence: Realtime Database status/{uid} ----------
+// { state: 'online' | 'offline', activity: 'available' | 'battle' | 'negotiating' | 'away', world, at }.
+// onDisconnect marks the player offline the moment the connection drops, so others see it at once.
+// Without a Realtime Database (databaseURL missing or the database not created) these calls do nothing and the
+// game keeps using the Firestore heartbeat (touchRealm).
+let rt = null, pres = null;
+async function rtdb() {
+  if (!firebaseConfig.databaseURL) throw new Error('no-database');
+  if (!rt) {
+    const D = await import(`${SDK}/firebase-database.js`);
+    const db = D.getDatabase(fb.app, firebaseConfig.databaseURL);
+    if (fb.emu) D.connectDatabaseEmulator(db, '127.0.0.1', 9000);
+    rt = { D, db };
+  }
+  return rt;
+}
+export async function startPresence(world = '') {
+  if (!uid()) return false;
+  try {
+    const { D, db } = await rtdb();
+    stopPresence();
+    const me = D.ref(db, `status/${uid()}`), state = { activity: document.visibilityState === 'hidden' ? 'away' : 'available', world };
+    const body = st => ({ state: st, activity: state.activity, world: state.world || '', at: D.serverTimestamp() });
+    const off = D.onValue(D.ref(db, '.info/connected'), async s => {
+      if (s.val() !== true) return;
+      try { await D.onDisconnect(me).set(body('offline')); await D.set(me, body('online')); } catch { /* rules or no database */ }
+    });
+    pres = { D, me, state, body, off };
+    return true;
+  } catch { return false; }
+}
+export function setPresence(patch) {
+  if (!pres) return;
+  Object.assign(pres.state, patch);
+  pres.D.set(pres.me, pres.body('online')).catch(() => {});
+}
+export function stopPresence(offline = false) {
+  if (!pres) return;
+  pres.off();
+  if (offline) pres.D.set(pres.me, pres.body('offline')).catch(() => {});
+  pres = null;
+}
+// cb({ uid: status }) on every change; cb(null) if live presence is not available.
+export async function watchPresence(cb) {
+  try {
+    const { D, db } = await rtdb();
+    return D.onValue(D.ref(db, 'status'), s => cb(s.val() || {}), () => cb(null));
+  } catch { cb(null); return () => {}; }
+}

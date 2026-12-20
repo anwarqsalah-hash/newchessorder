@@ -227,6 +227,21 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.createdBy == me() && resource.data.status == 'waiting';
     }
 
+    // ---------------- persistent multiplayer worlds (functions/worlds-api.js) ----------------
+    // Signed-in players may read every world: its forts, members, challenges, negotiations, treaties and events.
+    // Only the server functions change them, so ownership, gold, agreements and battle results can't be forged.
+    match /worlds/{w} {
+      allow read: if signedIn();
+      allow write: if false;
+      match /{sub}/{id} {
+        allow read: if signedIn();
+        allow write: if false;
+      }
+    }
+    match /worldMeta/{doc} {
+      allow read, write: if false;
+    }
+
     // ---------------- the online realm: one shared map of forts ----------------
     // Anyone may look at the realm. Only the server functions (functions/index.js) change it, so no browser can
     // move a fort, add one or rewrite who owns what.

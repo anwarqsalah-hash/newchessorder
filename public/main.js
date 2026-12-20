@@ -12,7 +12,7 @@ const KEY = 'nco-save-v1';
 const save = () => { try { if (S) localStorage.setItem(KEY, JSON.stringify(S)); } catch { /* storage unavailable */ } };
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)); } catch { return null; } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const mode = m => { document.body.className = 'mode-' + m; };
+const mode = m => { const inWorld = document.body.classList.contains('in-world'); document.body.className = 'mode-' + m + (inWorld ? ' in-world' : ''); };
 
 const EMB = {
   tower: '<path fill-rule="evenodd" d="M4 22V10.5l2-1.2V4h2.6v2.2h1.9V4h3v2.2h1.9V4H18v5.3l2 1.2V22h-5.6v-3.6a2.4 2.4 0 0 0-4.8 0V22zM11 10.3h2v3.4h-2z"/><path d="M3 22h18v1H3z" opacity=".55"/>',
@@ -46,12 +46,12 @@ function lum(hex) { const n = parseInt(hex.slice(1), 16); return ((n >> 16) * 0.
 let S = null;      // saved game state
 let B = null;      // live battle
 let introPreview = null;
-// The online realm (the shared map of real players) while it is open; see the "online realm" section below.
-const REALM = { on: false, forts: {}, players: {}, unsubs: [], selected: null, timer: null };
+// The online world (shared by real players) while it is open; see the "persistent multiplayer worlds" section.
+const WORLD = { on: false, id: null, forts: {}, members: {}, challenges: {}, negotiations: {}, truces: {}, alliances: {}, events: {}, players: {}, realms: {}, presence: null, unsubs: [], selected: null };
 
 const W = new World3D($('#world'), $('#labels'));
-W.colorFn = id => (REALM.on ? realmColor(id) : G.colorFor(S || introPreview, id));
-W.onFortClick = id => { if (!document.body.classList.contains('mode-map')) return; if (REALM.on) realmSelect(id); else select(id); };
+W.colorFn = id => (WORLD.on ? worldColor(id) : G.colorFor(S || introPreview, id));
+W.onFortClick = id => { if (!document.body.classList.contains('mode-map')) return; if (WORLD.on) worldSelect(id); else select(id); };
 
 // ---------------- toasts, modal ----------------
 function toast(text, kind = '') {
@@ -316,7 +316,7 @@ function select(id) {
 }
 
 function refresh() {
-  if (REALM.on) return realmRefresh();
+  if (WORLD.on) return worldRefresh();
   if (!S) return;
   const p = S.player, mine = G.fortsOf(S, 'you');
   $('#stats').innerHTML = `
@@ -1089,6 +1089,7 @@ function showResult(title, line, delta, kind, eliminated) {
     $('#rBack').onclick = () => {
       closeModal();
       const f = B?.ch ? B.ch.fort : null; B = null;
+      if (WORLD.on) { W.showMap(); mode('map'); return refresh(); }
       W.showMap(); mode(S ? 'map' : 'intro');
       if (!S) return showIntro();
       refresh(); if (f) { select(f); }
@@ -1117,127 +1118,466 @@ function chooseFate(ev = {}) {
   box.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { closeModal(); const f = G.playerExile(S, b.dataset.r); W.buildMap(S); refresh(); select(f.id); });
 }
 
-// ---------------- the online realm ----------------
-// One map shared by every registered player (docs/shared-map-plan.md). Each player holds a home fort in their homeland,
-// placed by the server (functions/index.js#joinRealm); the rest are computer forts. Browsers only read the realm.
-// It is drawn with the same World3D map as single-player: W.colorFn and the labels switch to realm data while it is open.
-const COMPUTER_COLOR = '#8a8f96';
-const realmColor = id => (id === 'computer' ? COMPUTER_COLOR : REALM.players[id]?.color || '#9a9a9a');
-const realmOnline = r => (r?.lastSeen?.toMillis?.() || 0) > Date.now() - ONLINE_MS;
-const realmMine = () => Object.values(REALM.forts).filter(f => f.owner === O.uid());
-const realmState = () => {
-  const forts = {};
-  for (const f of Object.values(REALM.forts)) forts[f.id] = { shieldUntil: 0, challenge: null, level: 2, capital: false, ...f, neighbors: (f.neighbors || []).filter(n => REALM.forts[n]) };
-  return { forts, day: 0 };
-};
+// ---------------- persistent multiplayer worlds ----------------
+// A shared world of 10 forts (functions/world.js). The server owns every change; this screen shows the world live
+// and sends the player's choices to the server functions (online.js). It is drawn with the same World3D map as
+// single player: while WORLD.on, W.colorFn, fort clicks and refresh() switch to world data, and nothing is saved.
+const GUARD = 'guard', GUARD_COLOR = '#8a8f96';
+const STATUS_TEXT = { online: 'Online', offline: 'Offline', battle: 'In battle', negotiating: 'Negotiating', available: 'Available', away: 'Away' };
+const STATUS_COLOR = { available: '#5fd38a', battle: '#ff6b5a', negotiating: '#e9b730', away: '#9aa3a0', offline: '#6b7370' };
+const worldColor = id => (id === GUARD ? GUARD_COLOR : WORLD.members[id]?.color || '#9a9a9a');
+const wMine = () => Object.values(WORLD.forts).filter(f => f.owner === O.uid());
+const wName = id => (id === GUARD ? 'Guards' : WORLD.members[id]?.name || WORLD.players[id]?.name || 'A player');
+const wPair = (a, b) => [a, b].sort().join('__');
+const wAllied = id => !!WORLD.alliances[wPair(O.uid(), id)];
+const wTruce = id => { const t = WORLD.truces[wPair(O.uid(), id)]; return t && t.until > Date.now() ? t : null; };
+const fmtWhen = ms => new Date(ms).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' });
 
-async function openRealm() {
-  if (!O.configured()) return onlineNote('Online realm', t('notOn'), null, true);
-  onlineBusy('Opening the online realm…');
-  try { await O.init(); await O.authReady(); } catch (e) { return onlineNote('Online realm', t('noConnect', { e: e?.message || e }), null, true); }
-  if (!O.user()) return openSignIn({ title: 'Sign in to enter the online realm', lede: 'The online realm is one map shared by every player. Sign in to take your fort on it.', after: openRealm });
+// A player's live status: from the Realtime Database when it is there, else from the Firestore heartbeat.
+function presenceOf(uid) {
+  if (uid === GUARD) return { key: 'available', online: true };
+  const p = WORLD.presence?.[uid];
+  if (p) return p.state === 'online' ? { key: p.activity || 'available', online: true, at: p.at } : { key: 'offline', online: false, at: p.at };
+  const at = WORLD.realms[uid]?.lastSeen?.toMillis?.();
+  return at && at > Date.now() - ONLINE_MS ? { key: 'available', online: true, at } : { key: 'offline', online: false, at };
+}
+const statusLine = uid => {
+  const p = presenceOf(uid);
+  if (p.online) return p.key === 'available' ? 'Online · Available' : `Online · ${STATUS_TEXT[p.key]}`;
+  if (!p.at) return 'Offline';
+  const m = Math.round((Date.now() - p.at) / 60000);
+  return `Offline · last seen ${m < 60 ? `${m} min` : m < 1440 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`} ago`;
+};
+const dot = uid => `<i class="pres" style="background:${STATUS_COLOR[presenceOf(uid).key] || STATUS_COLOR.available}" title="${esc(statusLine(uid))}"></i>`;
+
+async function openWorld() {
+  if (!O.configured()) return onlineNote('Online world', t('notOn'), null, true);
+  onlineBusy('Opening your world…');
+  try { await O.init(); await O.authReady(); } catch (e) { return onlineNote('Online world', t('noConnect', { e: e?.message || e }), null, true); }
+  if (!O.user()) return openSignIn({ title: 'Sign in to enter your world', lede: 'Worlds are shared by up to ten real players who fight for ten forts with real chess games. Sign in to take your fort.', after: openWorld });
   try {
     // Joining needs your registered realm (homeland and banner); a single-player save can register it now.
     if (!(await O.getRealm())) {
-      if (!S) return onlineNote('Online realm', 'Create your profile and choose a homeland on the first screen, then come back.');
+      if (!S) return onlineNote('Online world', 'Create your profile and choose a homeland on the first screen, then come back.');
       await registerRealm({ name: S.player.name, homeland: S.player.homeland, level: S.config.level, emblem: S.player.emblem, color: S.player.color });
     }
-    const r = await O.joinRealm();
+    const r = await O.joinWorld();
     closeModal();
-    enterRealm(r.fortId, r.joined);
-  } catch (e) {
-    onlineNote('Online realm', `Could not open the online realm (${e?.message || e}).`);
-  }
+    enterWorld(r.worldId, r.fortId, r.joined);
+  } catch (e) { onlineNote('Online world', `Could not open your world (${O.callError(e)}).`); }
 }
 
-function enterRealm(myFort, joined) {
-  if (REALM.on) leaveRealm({ quiet: true });
-  Object.assign(REALM, { on: true, forts: {}, players: {}, selected: myFort || null, focus: myFort || null, joined });
-  W.showMap(); mode('map'); document.body.classList.add('in-realm');
+function enterWorld(worldId, focus, joined) {
+  if (WORLD.on) leaveWorld({ quiet: true });
+  Object.assign(WORLD, { on: true, id: worldId, world: null, forts: {}, members: {}, challenges: {}, negotiations: {}, truces: {}, alliances: {},
+    events: {}, built: false, selected: focus || null, focus: focus || null, joined, loaded: new Set(), owners: {}, seenCh: new Set(), seenNeg: new Set(), seenEv: new Set(), openPanel: null });
+  W.showMap(); mode('map'); document.body.classList.add('in-world');
   W.selectFort(null);
-  REALM.unsubs = [
-    O.watchRealmForts(f => { REALM.forts = f; realmDraw(true); }, e => toast(`The realm could not be loaded (${e?.message || e}).`)),
-    O.watchRealmPlayers(p => { REALM.players = p; realmDraw(false); }, () => {}),
+  WORLD.unsubs = [
+    O.watchWorld(worldId, onWorldData, e => toast(`The world could not be loaded (${e?.message || e}).`, 'alert')),
+    O.watchPlayers(p => { WORLD.players = p; worldRefresh(); }, () => {}),
+    O.watchRealms(r => { WORLD.realms = r; worldRefresh(); }, () => {}),
   ];
-  REALM.timer = setInterval(() => REALM.on && realmRefresh(), 60000); // "online now" fades with time
-  realmRefresh();
+  O.watchPresence(p => { WORLD.presence = p; if (!WORLD.on) return; worldRefresh(); if (WORLD.openPanel && !document.activeElement?.matches?.('input')) WORLD.openPanel(); }).then(u => WORLD.unsubs.push(u));
+  O.setPresence({ world: worldId, activity: document.visibilityState === 'hidden' ? 'away' : 'available' });
+  WORLD.timer = setInterval(() => WORLD.on && worldRefresh(), 30000); // "last seen" ages with time
+  worldRefresh();
 }
 
-function leaveRealm({ quiet = false } = {}) {
-  if (!REALM.on) return;
-  REALM.unsubs.forEach(u => u?.()); REALM.unsubs = []; clearInterval(REALM.timer);
-  REALM.on = false;
-  document.body.classList.remove('in-realm');
-  for (const id of Object.keys(REALM.forts)) if (!S?.forts[id]) W.removeLabel(id);
-  REALM.forts = {};
+function leaveWorld({ quiet = false } = {}) {
+  if (!WORLD.on) return;
+  WORLD.unsubs.forEach(u => u?.()); WORLD.unsubs = []; clearInterval(WORLD.timer);
+  WORLD.on = false;
+  O.setPresence({ world: '' });
+  document.body.classList.remove('in-world');
+  for (const id of Object.keys(WORLD.forts)) if (!S?.forts[id]) W.removeLabel(id);
+  WORLD.forts = {};
   if (quiet) return;
-  if (S) { W.buildMap(S); W.selectFort(selected); refresh(); if (selected) W.flyTo(S.forts[selected]); else { const h = G.homeFortOf(S, 'you'); if (h) W.flyTo(h); } }
+  if (S) { W.buildMap(S); W.selectFort(selected); refresh(); const h = selected ? S.forts[selected] : G.homeFortOf(S, 'you'); if (h) W.flyTo(h); }
   else showIntro();
 }
 
-// Redraws the map from the realm data. rebuild: the forts themselves changed (not just banners or presence).
-function realmDraw(rebuild) {
-  if (!REALM.on || !Object.keys(REALM.forts).length) return;
-  const st = realmState();
-  if (rebuild) {
-    for (const id of Object.keys(W.labels)) if (!st.forts[id]) W.removeLabel(id);
-    W.buildMap(st);
-  } else W.updateMap(st);
-  if (REALM.focus && st.forts[REALM.focus]) { const f = st.forts[REALM.focus]; REALM.focus = null; W.selectFort(f.id); W.flyTo(f, 44);
-    if (REALM.joined) toast(`You raised your banner over ${f.name}, your home fort in the online realm.`); }
-  realmRefresh();
+// The map's view of the world: same shape as the single-player state, so World3D draws it unchanged.
+function worldState() {
+  const forts = {};
+  for (const f of Object.values(WORLD.forts)) forts[f.id] = { shieldUntil: 0, challenge: f.lock ? { id: f.lock } : null, level: f.capital ? 3 : 2, ...f };
+  return { forts, day: 0 };
 }
 
-function realmRefresh() {
-  if (!REALM.on) return;
-  const me = O.uid(), mine = realmMine(), all = Object.values(REALM.forts);
-  const people = new Set(all.filter(f => f.owner !== 'computer').map(f => f.owner));
-  const online = [...people].filter(u => realmOnline(REALM.players[u])).length;
-  $('#stats').innerHTML = `
-    <span class="chip">${ICON.fort}Online realm</span>
-    <span class="chip">${people.size} ${people.size === 1 ? 'player' : 'players'}, ${online} online</span>
-    <span class="chip">${mine.length} ${mine.length === 1 ? 'fort' : 'forts'} yours</span>
-    <span class="chip">${all.filter(f => f.owner === 'computer').length} computer forts</span>`;
-  for (const f of all) {
-    const pl = REALM.players[f.owner], comp = f.owner === 'computer';
-    const dot = !comp && realmOnline(pl) ? '<i class="live" title="Online now"></i>' : '';
-    const tag = comp ? `<i style="background:${COMPUTER_COLOR}"></i>${esc(f.name)}`
-      : `${emb(f.owner, pl?.color || '#9a9a9a', pl?.emblem || 'tower')}<b>${esc(pl?.name || 'A player')}</b>${dot}<span class="sr">, ${esc(f.name)}</span>`;
-    W.setLabel(f.id, tag + (f.capital ? ICON.crown : ''), [f.owner === me ? 'mine' : '', REALM.selected === f.id ? 'sel' : ''].join(' '));
+function onWorldData(kind, data, changes) {
+  if (!WORLD.on) return;
+  const first = !WORLD.loaded.has(kind); WORLD.loaded.add(kind);
+  if (kind === 'world') { WORLD.world = data; return worldRefresh(); }
+  WORLD[kind] = data;
+  if (kind === 'forts') {
+    const st = worldState();
+    if (!WORLD.built) {
+      for (const id of Object.keys(W.labels)) if (!st.forts[id]) W.removeLabel(id); // the single-player map's other forts
+      W.buildMap(st); WORLD.built = true;
+    } else W.updateMap(st); // only the forts' colours change
+    for (const f of Object.values(data)) {
+      const was = WORLD.owners[f.id];
+      if (!first && was && was !== f.owner) WORLD.flash = { ...(WORLD.flash || {}), [f.id]: Date.now() + 3000 };
+      WORLD.owners[f.id] = f.owner;
+    }
+    if (WORLD.focus && data[WORLD.focus]) {
+      const f = data[WORLD.focus]; WORLD.focus = null; W.selectFort(f.id); W.flyTo(f, 46);
+      if (WORLD.joined) toast(`You raised your banner over ${f.name}. Welcome to ${WORLD.world?.name || 'your world'}.`);
+    }
+    if (WORLD.flash) setTimeout(() => WORLD.on && worldRefresh(), 3100);
   }
-  realmInspector();
-  $('#hint').innerHTML = mine.length
-    ? 'This is the <b>online realm</b>, shared by every player. Banners mark players’ forts; grey forts are held by the computer. Battles for forts come next.'
-    : 'You hold no fort in the online realm yet.';
-  $('#dockActs').innerHTML = S ? '<button class="btn" id="dBack">Back to my map</button>' : '<button class="btn" id="dBack">Leave the realm</button>';
-  $('#dBack').onclick = () => leaveRealm();
+  if (kind === 'challenges') onChallenges(data, first);
+  if (kind === 'negotiations') onNegotiations(data, first);
+  if (kind === 'events' && !first) {
+    for (const c of changes) if (c.type === 'added' && !WORLD.seenEv.has(c.id)) {
+      const e = data[c.id]; WORLD.seenEv.add(c.id);
+      if (e && !['day'].includes(e.type) && !document.querySelector('#modal.on')) toast(e.text);
+    }
+  } else if (kind === 'events') Object.keys(data).forEach(id => WORLD.seenEv.add(id));
+  if (WORLD.openPanel) WORLD.openPanel();
+  worldRefresh();
 }
 
-function realmSelect(id) {
-  REALM.selected = id; W.selectFort(id);
-  if (id && REALM.forts[id]) W.flyTo(REALM.forts[id], Math.min(56, Math.max(38, W.mapCam.position.distanceTo(W.mapCtl.target))));
-  realmRefresh();
+// New challenges for me pop up; a battle that starts takes both players to the board.
+function onChallenges(data, first) {
+  const me = O.uid();
+  for (const c of Object.values(data)) {
+    if (c.status === 'playing' && c.game && (c.attacker === me || c.defender === me) && !WORLD.started?.has(c.game)) {
+      (WORLD.started ||= new Set()).add(c.game);
+      if (!B) { closeModal(); WORLD.openPanel = null; startOnlineBattle(c.game); }
+      continue;
+    }
+    // Anything in this challenge waiting for my answer: a new challenge, an offer, a proposed time.
+    const mine = c.attacker === me || c.defender === me;
+    const waiting = mine && ((c.defender === me && c.status === 'pending' && !c.offer) || (c.offer && c.offer.by !== me) || (c.proposedTime && c.proposedTime.by !== me));
+    const key = `${c.id}:${(c.history || []).length}`;
+    if (waiting && !WORLD.seenCh.has(key)) {
+      WORLD.seenCh.add(key); // on first load too: a player coming back sees what waited for them
+      const who = c.names[c.attacker === me ? c.defender : c.attacker];
+      const what = c.offer && c.offer.by !== me ? `${who} made an offer for ${c.targetName}.` : c.proposedTime && c.proposedTime.by !== me ? `${who} proposed a time for the battle for ${c.targetName}.` : `${who} challenges you for ${c.targetName}.`;
+      if (B) toast(`${what} Answer after this battle.`, 'alert');
+      else if (WORLD.openPanel?.challenge === c.id) WORLD.openPanel();
+      else if (!document.querySelector('#modal.on')) openWorldChallenge(c.id);
+      else toast(what, 'alert');
+    }
+  }
+}
+function onNegotiations(data, first) {
+  const me = O.uid();
+  for (const n of Object.values(data)) {
+    if (n.awaiting === me && !WORLD.seenNeg.has(`${n.id}:${n.history.length}`)) {
+      WORLD.seenNeg.add(`${n.id}:${n.history.length}`);
+      if (!B && !document.querySelector('#modal.on')) openTreaty(n.id);
+      else toast(`${n.names[n.from === me ? n.to : n.from]} sent you a ${n.kind} proposal.`);
+    }
+  }
 }
 
-function realmInspector() {
-  const el = $('#inspector'), f = REALM.forts[REALM.selected];
+function worldRefresh() {
+  if (!WORLD.on) return;
+  const me = O.uid(), mine = wMine(), all = Object.values(WORLD.forts), mem = WORLD.members[me];
+  const holders = new Set(all.map(f => f.owner).filter(o => o !== GUARD));
+  const online = [...holders].filter(u => presenceOf(u).online).length;
+  $('#stats').innerHTML = `
+    <span class="chip">${ICON.fort}${esc(WORLD.world?.name || 'Online world')}</span>
+    <span class="chip">${ICON.sun}Day ${WORLD.world ? WORLD.world.day - (WORLD.world.startDay ?? WORLD.world.day) + 1 : '…'}</span>
+    <span class="chip">${ICON.gold}${mem?.gold ?? '…'} gold</span>
+    <span class="chip">${mine.length} of ${all.length || 10} forts</span>
+    <span class="chip">${holders.size} ${holders.size === 1 ? 'lord' : 'lords'}, ${online} online</span>`;
+  const now = Date.now();
+  for (const f of all) {
+    const guard = f.owner === GUARD, m = WORLD.members[f.owner];
+    const marks = (f.lock ? ICON.swords : '') + (!guard && f.owner !== me && wAllied(f.owner) ? ICON.ally : '') + (!guard && f.owner !== me && wTruce(f.owner) ? ICON.dove : '');
+    const tag = guard ? `<i style="background:${GUARD_COLOR}"></i>${esc(f.name)}`
+      : `${emb(f.owner, m?.color || '#9a9a9a', m?.emblem || 'tower')}<b>${esc(m?.name || 'A player')}</b>${dot(f.owner)}<span class="sr">, ${esc(f.name)}</span>`;
+    const cls = [f.owner === me ? 'mine' : '', WORLD.selected === f.id ? 'sel' : '', WORLD.flash?.[f.id] > now ? 'flash' : ''].join(' ');
+    W.setLabel(f.id, tag + marks, cls);
+  }
+  worldInspector();
+  const pendingMine = Object.values(WORLD.challenges).filter(c => (c.attacker === me || c.defender === me) && c.status !== 'playing');
+  const toAnswer = pendingMine.filter(c => (c.defender === me && c.status === 'pending') || (c.offer && c.offer.by !== me) || (c.proposedTime && c.proposedTime.by !== me) || c.status === 'accepted').length
+    + Object.values(WORLD.negotiations).filter(n => n.awaiting === me).length;
+  $('#hint').innerHTML = !WORLD.built ? 'Loading your world…'
+    : !mine.length ? 'You hold no fort in this world. Your account, rating and history are kept. <b>Find new land</b> to return.'
+    : toAnswer ? `You have <b>${toAnswer}</b> ${toAnswer === 1 ? 'thing' : 'things'} to answer. Open <b>Diplomacy</b>.`
+    : 'Select a fort that borders yours. <b>Losing a battle loses a fort</b>: the one you commit, or the one you defend.';
+  $('#dockActs').innerHTML = (mine.length ? '' : '<button class="btn gold" id="dLand">Find new land</button>')
+    + `<button class="btn${toAnswer ? ' gold' : ''}" id="dDip">Diplomacy${toAnswer ? ` (${toAnswer})` : ''}</button>`
+    + '<button class="btn" id="dPlayers">Players</button><button class="btn" id="dFeed">Activity</button>'
+    + `<button class="btn ghost" id="dBack">${S ? 'My map' : 'Leave'}</button>`;
+  $('#dLand')?.addEventListener('click', recoverLand);
+  $('#dDip').onclick = openDiplomacy;
+  $('#dPlayers').onclick = openPlayers;
+  $('#dFeed').onclick = openFeed;
+  $('#dBack').onclick = () => leaveWorld();
+}
+
+function worldSelect(id) {
+  WORLD.selected = id; W.selectFort(id);
+  if (id && WORLD.forts[id]) W.flyTo(WORLD.forts[id], Math.min(56, Math.max(38, W.mapCam.position.distanceTo(W.mapCtl.target))));
+  worldRefresh();
+}
+
+const myBorderForts = f => (f.neighbors || []).map(n => WORLD.forts[n]).filter(x => x && x.owner === O.uid());
+
+function worldInspector() {
+  const el = $('#inspector'), f = WORLD.forts[WORLD.selected];
   if (!f) { el.classList.remove('on'); return; }
-  const me = O.uid(), comp = f.owner === 'computer', pl = REALM.players[f.owner], R = G.REGIONS[f.region];
-  const mineIds = new Set(realmMine().map(x => x.id)), borders = !mineIds.has(f.id) && (f.neighbors || []).some(n => mineIds.has(n));
-  const level = pl?.level && G.LEVELS[pl.level] ? I.levelText(pl.level, G.LEVELS[pl.level]).name : '';
-  const owner = comp
-    ? `<div class="owner"><span class="emb" style="background:${COMPUTER_COLOR};color:#fff"><svg viewBox="0 0 24 24">${EMB.tower}</svg></span><div><b>Computer guards</b><span class="mute">Any player may attack them at any time</span></div></div>`
-    : `<div class="owner">${emb(f.owner, pl?.color || '#9a9a9a', pl?.emblem || 'tower')}<div><b>${esc(pl?.name || 'A player')}${f.owner === me ? ' (you)' : ''}</b><span class="mute">${esc([G.REGIONS[pl?.homeland]?.name, level].filter(Boolean).join(', '))}${pl ? ` · <span style="color:${realmOnline(pl) ? 'var(--green)' : 'inherit'}">${seenText(pl)}</span>` : ''}</span></div></div>`;
+  const me = O.uid(), guard = f.owner === GUARD, m = WORLD.members[f.owner], R = G.REGIONS[f.region];
+  const from = myBorderForts(f), lockCh = f.lock && WORLD.challenges[f.lock];
+  const owner = guard
+    ? `<div class="owner"><span class="emb" style="background:${GUARD_COLOR};color:#fff"><svg viewBox="0 0 24 24">${EMB.tower}</svg></span><div><b>Neutral guards</b><span class="mute">Rating ${900}. Losing to them costs no fort, only a wait.</span></div></div>`
+    : `<div class="owner">${emb(f.owner, m?.color || '#9a9a9a', m?.emblem || 'tower')}<div><b>${esc(m?.name || 'A player')}${f.owner === me ? ' (you)' : ''}</b><span class="mute">Rating ${m?.rating ?? '…'} · ${m?.forts ?? '?'} ${m?.forts === 1 ? 'fort' : 'forts'}</span><span class="mute" style="display:block">${dot(f.owner)} ${esc(statusLine(f.owner))}</span></div></div>`;
+  const chips = [f.capital ? `<span class="chip">${ICON.crown}Capital</span>` : '', f.lock ? `<span class="chip">${ICON.swords}${lockCh?.status === 'playing' ? 'Battle in progress' : 'Contested'}</span>` : '',
+    !guard && f.owner !== me && wAllied(f.owner) ? `<span class="chip">${ICON.ally}Your ally</span>` : '',
+    !guard && f.owner !== me && wTruce(f.owner) ? `<span class="chip">${ICON.dove}Truce until ${esc(fmtWhen(wTruce(f.owner).until))}</span>` : ''].join('');
+  let acts = '', note = '';
+  if (f.owner === me) note = from.length ? '' : '';
+  else if (!from.length) note = 'None of your forts borders this one.';
+  else if (f.lock) note = 'This fort is already contested.';
+  else if (guard) {
+    const wait = f.retry?.[me] || 0;
+    if (wait > Date.now()) note = `The guards beat you back. Try again after ${fmtWhen(wait)}.`;
+    else acts += '<button class="btn gold" id="iAtk">Attack the guards</button>';
+  } else if (wAllied(f.owner)) note = 'You are allied. End the alliance before attacking.';
+  else if (wTruce(f.owner)) note = 'You have a truce with this lord.';
+  else acts += '<button class="btn gold" id="iAtk">Challenge</button>';
+  if (!guard && f.owner !== me) {
+    if (!wTruce(f.owner) && !wAllied(f.owner)) acts += '<button class="btn" id="iTruce">Propose truce</button>';
+    acts += wAllied(f.owner) ? '<button class="btn ghost" id="iEndAl">End alliance</button>' : '<button class="btn" id="iAlly">Propose alliance</button>';
+    acts += '<button class="btn ghost" id="iProf">View profile</button>';
+  }
   el.innerHTML = `<button class="close" id="iX" aria-label="Close">×</button>
     <h2>${esc(f.name)}</h2>
-    <div class="sub">${esc(R?.name || f.region)}, ${esc((R?.fort || 'fort').toLowerCase())}</div>
-    <div class="row">${f.home ? `<span class="chip">${ICON.fort}Home fort</span>` : ''}${f.capital ? `<span class="chip">${ICON.crown}Capital</span>` : ''}${comp ? '<span class="chip">Computer fort</span>' : ''}</div>
+    <div class="sub">${esc(R?.name || f.region)}, ${esc((R?.fort || 'fort').toLowerCase())} · borders ${(f.neighbors || []).length} forts</div>
+    <div class="row">${chips}</div>
     ${owner}
-    <p class="mute">${f.owner === me ? 'Your fort in the online realm. Every player can see it on this map.'
-      : borders ? 'This fort borders your land.' : `Borders ${(f.neighbors || []).length} forts.`}</p>
-    <p class="mute" style="font-size:14px">Battles in the online realm are coming in the next update: you will attack computer forts at any time, and challenge players who are online.</p>`;
+    ${f.owner === me ? `<p class="mute">Your fort. If you commit it to an attack and lose, the defender takes it.</p>` : ''}
+    ${note ? `<p class="mute">${esc(note)}</p>` : ''}
+    ${acts ? `<div class="actions" style="flex-wrap:wrap">${acts}</div>` : ''}`;
   el.classList.add('on');
-  $('#iX').onclick = () => realmSelect(null);
+  $('#iX').onclick = () => worldSelect(null);
+  $('#iAtk')?.addEventListener('click', () => confirmChallenge(f.id));
+  $('#iTruce')?.addEventListener('click', () => proposeTreatyUI(f.owner, 'truce'));
+  $('#iAlly')?.addEventListener('click', () => proposeTreatyUI(f.owner, 'alliance'));
+  $('#iEndAl')?.addEventListener('click', () => worldCall(() => O.endAlliance(WORLD.id, f.owner), 'Alliance ended.'));
+  $('#iProf')?.addEventListener('click', () => openPlayerCard(f.owner));
+}
+
+// Runs a server call with a busy state and plain error messages.
+async function worldCall(fn, okText) {
+  try { const r = await fn(); if (okText) toast(okText); return r; }
+  catch (e) { toast(O.callError(e), 'alert'); return null; }
+}
+
+// The battle confirmation: which fort each side risks.
+function confirmChallenge(target) {
+  const f = WORLD.forts[target], from = myBorderForts(f), guard = f.owner === GUARD, opp = wName(f.owner);
+  if (!from.length) return;
+  let pick = from.find(x => !x.lock)?.id || from[0].id;
+  const online = presenceOf(f.owner).online;
+  const render = () => {
+    const c = WORLD.forts[pick];
+    const box = openModal(`<h2>${guard ? 'Attack the guards' : 'Challenge'} for ${esc(f.name)}</h2>
+      ${from.length > 1 ? `<p class="mute olp">Attack from</p><div class="seg" id="cFrom">${from.map(x => `<button data-v="${x.id}" aria-pressed="${x.id === pick}" ${x.lock ? 'disabled' : ''}>${esc(x.name)}</button>`).join('')}</div>` : ''}
+      <div class="notes" style="margin:12px 0">
+        <p><b>You win:</b> ${esc(f.name)} becomes yours.</p>
+        <p><b>You lose:</b> ${guard ? 'nothing but time: you may try this fort again after a wait.' : `${esc(opp)} takes <b>${esc(c.name)}</b>, the fort you commit.`}</p>
+        <p><b>Draw:</b> nobody's fort changes hands.</p>
+      </div>
+      <p class="mute">${guard ? 'The battle starts at once against the guards, who are always ready.'
+        : online ? `${esc(opp)} is online. If they accept, the battle starts at once.` : `${esc(opp)} is offline. They will see your challenge when they return; it expires after 24 hours. You can agree a time.`}</p>
+      <p class="mute" style="font-size:14px">Each side has ${10} minutes on the clock. Resigning or running out of time loses the battle.</p>
+      <div class="actions"><button class="btn gold" id="cGo">${guard ? 'Attack now' : 'Send challenge'}</button><button class="btn ghost" id="cNo">Cancel</button></div>`);
+    box.querySelectorAll('#cFrom [data-v]').forEach(b => b.onclick = () => { pick = b.dataset.v; render(); });
+    $('#cNo').onclick = closeModal;
+    $('#cGo').onclick = async () => {
+      $('#cGo').disabled = true;
+      const r = await worldCall(() => O.createChallenge(WORLD.id, target, pick));
+      if (!r) { $('#cGo') && ($('#cGo').disabled = false); return; }
+      closeModal();
+      if (r.game) { (WORLD.started ||= new Set()).add(r.game); startOnlineBattle(r.game); }
+      else toast(`Challenge sent to ${opp}.`);
+    };
+  };
+  render();
+}
+
+// The negotiation window for one challenge, kept live while it is open.
+function openWorldChallenge(id) {
+  O.setPresence({ activity: 'negotiating' });
+  const draw = () => {
+    const c = WORLD.challenges[id];
+    if (!c) { // settled, refused, expired or started elsewhere: the activity feed says how
+      if (WORLD.openPanel === draw) { closeModal(); WORLD.openPanel = null; }
+      O.setPresence({ activity: 'available' }); return;
+    }
+    const me = O.uid(), role = c.attacker === me ? 'attacker' : 'defender', them = role === 'attacker' ? c.defender : c.attacker;
+    const ident = u => `<div class="owner" style="margin:6px 0">${emb(u, worldColor(u), WORLD.members[u]?.emblem || 'tower')}<div><b>${esc(c.names[u] || wName(u))}${u === me ? ' (you)' : ''}</b><span class="mute">${u === c.attacker ? `attacks from ${esc(c.fromName)}` : `defends ${esc(c.targetName)}`} · ${esc(statusLine(u))}</span></div></div>`;
+    const offer = c.offer, offerText = o => (o.kind === 'tribute' ? `${o.gold} gold in tribute to call the battle off` : `a truce of ${o.days} ${o.days === 1 ? 'day' : 'days'} instead of a battle`);
+    const hist = (c.history || []).slice().reverse().map(h => {
+      const who = esc(c.names[h.by] || wName(h.by)), what = {
+        challenge: 'sent the challenge', accept: 'accepted the battle', decline: 'refused the challenge', cancel: 'called it off', start: 'started the battle',
+        offer: `offered ${h.kind === 'tribute' ? `${h.gold} gold` : `a ${h.days}-day truce`}`, acceptOffer: 'accepted the offer', rejectOffer: 'rejected the offer',
+        proposeTime: `proposed ${h.time ? esc(fmtWhen(h.time)) : 'a time'}`, acceptTime: 'agreed the time' }[h.kind] || h.kind;
+      return `<li><b>${who}</b> ${what} <span class="mute">${esc(new Date(h.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span></li>`;
+    }).join('');
+    const both = presenceOf(c.attacker).online && presenceOf(c.defender).online;
+    let state = '', acts = '';
+    if (offer && offer.by !== me) {
+      state = `<b>${esc(c.names[offer.by])}</b> offers ${offerText(offer)}.`;
+      acts = '<button class="btn gold" data-a="acceptOffer">Accept offer</button><button class="btn" data-a="rejectOffer">Reject</button>';
+    } else if (offer) state = `You offered ${offerText(offer)}. Waiting for an answer.`;
+    else if (c.status === 'pending') state = role === 'defender' ? `${esc(c.names[c.attacker])} wants ${esc(c.targetName)}.` : 'Waiting for the defender to answer.';
+    else if (c.status === 'accepted') state = c.scheduledFor ? `Battle agreed for ${esc(fmtWhen(c.scheduledFor))}. Start when you are both online.` : 'Battle accepted. Start when you are both online.';
+    if (c.proposedTime && c.proposedTime.by !== me) { state += ` They propose to play at <b>${esc(fmtWhen(c.proposedTime.at))}</b>.`; acts += '<button class="btn" data-a="acceptTime">Agree the time</button>'; }
+    else if (c.proposedTime) state += ` You proposed ${esc(fmtWhen(c.proposedTime.at))}.`;
+    if (role === 'defender' && c.status === 'pending' && !(offer && offer.by !== me)) acts = `<button class="btn gold" data-a="accept">${presenceOf(c.attacker).online ? 'Accept and play now' : 'Accept the battle'}</button><button class="btn" data-a="decline">Refuse</button>` + acts;
+    if (c.status === 'accepted') acts = `<button class="btn gold" data-a="start" ${both ? '' : 'disabled title="Both players must be online"'}>Start battle</button>` + acts;
+    if (role === 'attacker') acts += '<button class="btn ghost" data-a="cancel">Call off the attack</button>';
+    const keep = ['nGold', 'nDays', 'nTime'].map(k => [k, $('#' + k)?.value]);
+    const box = openModal(`<h2>Battle for ${esc(c.targetName)}</h2>
+      ${ident(c.attacker)}${ident(c.defender)}
+      <div class="notes" style="margin:10px 0"><p>If the attacker wins, they take <b>${esc(c.targetName)}</b>. If the defender wins, they take <b>${esc(c.fromName)}</b>. A draw changes nothing.</p></div>
+      <p class="lead" style="font-size:17px">${state}</p>
+      <div class="actions" style="flex-wrap:wrap">${acts}</div>
+      <h3 class="olh">Counteroffer</h3>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <input class="inp" id="nGold" type="number" min="1" step="1" placeholder="Gold" style="width:96px" aria-label="Tribute in gold"><button class="btn sm" data-o="tribute">Offer tribute</button>
+        <input class="inp" id="nDays" type="number" min="1" max="14" value="3" style="width:70px" aria-label="Truce days"><button class="btn sm" data-o="truce">Offer truce (days)</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+        <input class="inp" id="nTime" type="datetime-local" aria-label="Battle time"><button class="btn sm" data-o="time">Propose a time</button>
+      </div>
+      <p class="mute" style="font-size:13px">Tribute is paid by the defender, at most half their gold.</p>
+      <h3 class="olh">History</h3><ul class="notes" style="padding-left:18px">${hist}</ul>`, { wide: true, onClose: () => { WORLD.openPanel = null; O.setPresence({ activity: 'available' }); } });
+    const act = async (action, extra) => {
+      box.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      const r = await worldCall(() => O.respondToChallenge(WORLD.id, id, action, extra));
+      if (r?.game) { closeModal(); WORLD.openPanel = null; (WORLD.started ||= new Set()).add(r.game); startOnlineBattle(r.game); return; }
+      if (r && ['decline', 'cancel', 'acceptOffer'].includes(action)) { closeModal(); WORLD.openPanel = null; O.setPresence({ activity: 'available' }); return; }
+      if (WORLD.openPanel === draw) draw();
+    };
+    for (const [k, v] of keep) if (v != null && $('#' + k)) $('#' + k).value = v;
+    box.querySelectorAll('[data-a]').forEach(b => b.onclick = () => act(b.dataset.a));
+    box.querySelectorAll('[data-o]').forEach(b => b.onclick = () => {
+      const o = b.dataset.o;
+      if (o === 'tribute') act('offer', { offer: { kind: 'tribute', gold: Math.round(Number($('#nGold').value)) } });
+      else if (o === 'truce') act('offer', { offer: { kind: 'truce', days: Math.round(Number($('#nDays').value)) } });
+      else act('proposeTime', { at: new Date($('#nTime').value).getTime() });
+    });
+  };
+  draw.challenge = id;
+  WORLD.openPanel = draw;
+  draw();
+}
+
+function proposeTreatyUI(to, kind) {
+  const box = openModal(`<h2>Propose ${kind === 'truce' ? 'a truce' : 'an alliance'}</h2>
+    <p class="lead">${kind === 'truce' ? `Neither of you may attack the other until the truce ends.` : 'Allies may not attack each other while the alliance lasts. Either ally may end it.'} ${esc(wName(to))} must accept.</p>
+    ${kind === 'truce' ? '<label class="mute">Days <input class="inp" id="tDays" type="number" min="1" max="14" value="3" style="width:80px"></label>' : ''}
+    <div class="actions"><button class="btn gold" id="tGo">Send proposal</button><button class="btn ghost" id="tNo">Cancel</button></div>`);
+  $('#tNo').onclick = closeModal;
+  $('#tGo').onclick = async () => {
+    const r = await worldCall(() => O.proposeTreaty(WORLD.id, to, kind, kind === 'truce' ? Math.round(Number($('#tDays').value)) : undefined));
+    if (r) { closeModal(); toast(`Proposal sent to ${wName(to)}.`); }
+  };
+}
+
+function openTreaty(id) {
+  const draw = () => {
+    const n = WORLD.negotiations[id];
+    if (!n) { if (WORLD.openPanel === draw) { closeModal(); WORLD.openPanel = null; } return; }
+    const me = O.uid(), them = n.from === me ? n.to : n.from, mine = n.awaiting === me;
+    const what = n.kind === 'truce' ? `a truce of <b>${n.days} ${n.days === 1 ? 'day' : 'days'}</b>` : 'an <b>alliance</b>';
+    const box = openModal(`<h2>${n.kind === 'truce' ? 'Truce' : 'Alliance'} with ${esc(n.names[them])}</h2>
+      <div class="owner">${emb(them, worldColor(them), WORLD.members[them]?.emblem || 'tower')}<div><b>${esc(n.names[them])}</b><span class="mute">${esc(statusLine(them))}</span></div></div>
+      <p class="lead">${mine ? `${esc(n.names[them])} proposes ${what}.` : `You proposed ${what}. Waiting for an answer.`}</p>
+      <div class="actions" style="flex-wrap:wrap">${mine ? '<button class="btn gold" data-a="accept">Accept</button><button class="btn" data-a="reject">Reject</button>' : ''}
+        ${n.kind === 'truce' && mine ? '<input class="inp" id="tDays" type="number" min="1" max="14" value="' + n.days + '" style="width:70px" aria-label="Days"><button class="btn" data-a="counter">Counter (days)</button>' : ''}
+        ${n.from === me ? '<button class="btn ghost" data-a="withdraw">Withdraw</button>' : ''}</div>`, { onClose: () => { WORLD.openPanel = null; } });
+    box.querySelectorAll('[data-a]').forEach(b => b.onclick = async () => {
+      const a = b.dataset.a, r = await worldCall(() => O.respondToNegotiation(WORLD.id, id, a, a === 'counter' ? Math.round(Number($('#tDays').value)) : undefined));
+      if (r && a !== 'counter') { closeModal(); WORLD.openPanel = null; toast(a === 'accept' ? 'Agreed.' : 'Done.'); }
+    });
+  };
+  WORLD.openPanel = draw;
+  draw();
+}
+
+// Everything waiting on either side: challenges, proposals, agreements.
+function openDiplomacy() {
+  const draw = () => {
+    const me = O.uid();
+    const chs = Object.values(WORLD.challenges).filter(c => (c.attacker === me || c.defender === me));
+    const negs = Object.values(WORLD.negotiations).filter(n => n.from === me || n.to === me);
+    const treaties = [...Object.values(WORLD.alliances).map(a => ({ ...a, kind: 'alliance' })), ...Object.values(WORLD.truces).filter(t => t.until > Date.now()).map(t => ({ ...t, kind: 'truce' }))]
+      .filter(t => t.a === me || t.b === me);
+    const chRow = c => `<button class="row-btn" data-c="${c.id}">${ICON.swords}<span><b>${esc(c.targetName)}</b> · ${c.attacker === me ? `you attack ${esc(c.names[c.defender])}` : `${esc(c.names[c.attacker])} attacks you`}<br><span class="mute">${esc({ pending: 'Waiting for an answer', negotiating: 'Negotiating', accepted: c.scheduledFor ? `Agreed for ${fmtWhen(c.scheduledFor)}` : 'Accepted, start when both online', playing: 'Battle in progress' }[c.status])}</span></span></button>`;
+    const negRow = n => `<button class="row-btn" data-n="${n.id}">${n.kind === 'truce' ? ICON.dove : ICON.ally}<span><b>${n.kind === 'truce' ? `Truce, ${n.days} days` : 'Alliance'}</b> · ${esc(n.names[n.from === me ? n.to : n.from])}<br><span class="mute">${n.awaiting === me ? 'Waiting for your answer' : 'Waiting for them'}</span></span></button>`;
+    const trRow = t => { const them = t.a === me ? t.b : t.a; return `<div class="row-btn">${t.kind === 'truce' ? ICON.dove : ICON.ally}<span><b>${t.kind === 'truce' ? 'Truce' : 'Alliance'}</b> with ${esc(wName(them))}<br><span class="mute">${t.kind === 'truce' ? `Until ${esc(fmtWhen(t.until))}` : 'Until either of you ends it'}</span></span></div>`; };
+    const box = openModal(`<h2>Diplomacy</h2>
+      <h3 class="olh">Challenges</h3><div class="list">${chs.map(chRow).join('') || '<p class="mute">No open challenges.</p>'}</div>
+      <h3 class="olh">Proposals</h3><div class="list">${negs.map(negRow).join('') || '<p class="mute">No open proposals.</p>'}</div>
+      <h3 class="olh">Agreements</h3><div class="list">${treaties.map(trRow).join('') || '<p class="mute">No truces or alliances.</p>'}</div>`, { wide: true, onClose: () => { WORLD.openPanel = null; } });
+    box.querySelectorAll('[data-c]').forEach(b => b.onclick = () => {
+      const c = WORLD.challenges[b.dataset.c];
+      if (c.status === 'playing' && !B) { closeModal(); WORLD.openPanel = null; startOnlineBattle(c.game); } else openWorldChallenge(c.id);
+    });
+    box.querySelectorAll('[data-n]').forEach(b => b.onclick = () => openTreaty(b.dataset.n));
+  };
+  WORLD.openPanel = draw;
+  draw();
+}
+
+// Every registered player: this world's lords first, then everyone else with their world.
+function openPlayers() {
+  const draw = () => {
+    const me = O.uid(), ids = new Set([...Object.keys(WORLD.players || {}), ...Object.keys(WORLD.members)]);
+    const rows = [...ids].map(u => {
+      const p = WORLD.players[u] || {}, m = WORLD.members[u];
+      return { u, name: m?.name || p.name || 'Player', color: m?.color || p.color || '#9a9a9a', emblem: m?.emblem || p.emblem || 'tower', rating: p.rating ?? m?.rating ?? 1200,
+        here: !!m, forts: m ? Object.values(WORLD.forts).filter(f => f.owner === u).length : null, world: p.world, pres: presenceOf(u) };
+    }).sort((a, b) => (b.here - a.here) || (b.pres.online - a.pres.online) || (b.forts ?? -1) - (a.forts ?? -1) || a.name.localeCompare(b.name));
+    const row = r => `<button class="prow" data-u="${r.u}">${emb(r.u, r.color, r.emblem)}<span class="pn"><b>${esc(r.name)}${r.u === me ? ' (you)' : ''}</b><span class="mute">${r.here ? `${r.forts} ${r.forts === 1 ? 'fort' : 'forts'}` : r.world ? `In ${esc(r.world.replace(/^w/, 'World '))}` : 'No territory'} · rating ${r.rating}</span></span><span class="ps">${dot(r.u)}<span class="mute">${esc(statusLine(r.u))}</span></span></button>`;
+    const box = openModal(`<h2>Players</h2>
+      <p class="mute">${rows.filter(r => r.pres.online).length} of ${rows.length} registered players are online${WORLD.presence ? '' : ' (status updates every minute)'}.</p>
+      <div class="plist">${rows.map(row).join('')}</div>`, { wide: true, onClose: () => { WORLD.openPanel = null; } });
+    box.querySelectorAll('[data-u]').forEach(b => b.onclick = () => openPlayerCard(b.dataset.u));
+  };
+  WORLD.openPanel = draw;
+  draw();
+}
+
+function openPlayerCard(u) {
+  WORLD.openPanel = null;
+  const p = WORLD.players[u] || {}, m = WORLD.members[u], me = O.uid(), forts = Object.values(WORLD.forts).filter(f => f.owner === u);
+  const box = openModal(`<div class="owner">${emb(u, m?.color || p.color || '#9a9a9a', m?.emblem || p.emblem || 'tower')}<div><b style="font-size:22px">${esc(m?.name || p.name || 'Player')}</b><span class="mute">${dot(u)} ${esc(statusLine(u))}</span></div></div>
+    <p>Rating <b>${p.rating ?? m?.rating ?? 1200}</b> · ${p.wins ?? 0} wins, ${p.losses ?? 0} losses, ${p.draws ?? 0} draws</p>
+    <p class="mute">${m ? `In this world: ${forts.length ? forts.map(f => esc(f.name)).join(', ') : 'no fort'}${m.gold != null && u === me ? ` · ${m.gold} gold` : ''}` : p.world ? `Plays in ${esc(p.world.replace(/^w/, 'World '))}.` : 'Holds no territory yet.'}</p>
+    ${u !== me && m ? `<p class="mute">${wAllied(u) ? 'Your ally.' : wTruce(u) ? `Truce until ${esc(fmtWhen(wTruce(u).until))}.` : ''}</p>` : ''}
+    <div class="actions" style="flex-wrap:wrap">${forts.length ? '<button class="btn" id="pcFly">Show on map</button>' : ''}${u !== me && m && !wAllied(u) && !wTruce(u) ? '<button class="btn" id="pcTruce">Propose truce</button>' : ''}${u !== me && m && !wAllied(u) ? '<button class="btn" id="pcAlly">Propose alliance</button>' : ''}</div>`);
+  $('#pcFly')?.addEventListener('click', () => { closeModal(); worldSelect(forts[0].id); });
+  $('#pcTruce')?.addEventListener('click', () => proposeTreatyUI(u, 'truce'));
+  $('#pcAlly')?.addEventListener('click', () => proposeTreatyUI(u, 'alliance'));
+}
+
+function openFeed() {
+  const draw = () => {
+    const evs = Object.values(WORLD.events).sort((a, b) => (b.at?.toMillis?.() || 0) - (a.at?.toMillis?.() || 0));
+    openModal(`<h2>${esc(WORLD.world?.name || 'World')} activity</h2>
+      <ul class="notes feed">${evs.map(e => `<li>${esc(e.text)} <span class="mute">${e.at?.toMillis ? esc(new Date(e.at.toMillis()).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })) : ''}</span></li>`).join('') || '<li class="mute">Nothing has happened yet.</li>'}</ul>`,
+      { wide: true, onClose: () => { WORLD.openPanel = null; } });
+  };
+  WORLD.openPanel = draw;
+  draw();
+}
+
+async function recoverLand() {
+  const r = await worldCall(() => O.recoverPlayer());
+  if (!r) return;
+  if (r.worldId !== WORLD.id) enterWorld(r.worldId, r.fortId, true);
+  else { WORLD.focus = r.fortId; toast('You have land again.'); }
 }
 
 // The topbar button, added here so an older cached index.html without it still works.
@@ -1245,10 +1585,10 @@ function realmInspector() {
   const ob = $('#bOnline');
   if (ob && !$('#bRealm')) {
     const b = document.createElement('button');
-    b.className = 'btn'; b.id = 'bRealm'; b.title = 'The shared map of every player';
-    b.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21V10l4-3 4 3 4-3 4 3v11M4 21h16M9 21v-5h6v5M8 7V3l3 2-3 2M16 7V3l3 2-3 2"/></svg><span class="lbl">Online realm</span>`;
+    b.className = 'btn'; b.id = 'bRealm'; b.title = 'A shared world of ten forts and real players';
+    b.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21V10l4-3 4 3 4-3 4 3v11M4 21h16M9 21v-5h6v5M8 7V3l3 2-3 2M16 7V3l3 2-3 2"/></svg><span class="lbl">Online world</span>`;
     ob.insertAdjacentElement('beforebegin', b);
-    b.onclick = () => (REALM.on ? leaveRealm() : openRealm());
+    b.onclick = () => (WORLD.on ? leaveWorld() : openWorld());
   }
 }
 
@@ -1359,7 +1699,7 @@ async function openOnlineLobby() {
   const box = openModal(`<h2>Play online</h2>
     <div class="owner">${emb('you', p.color, p.emblem)}<div><b>${esc(p.name)}</b><span class="mute" id="olStats">Rating ${p.rating} · ${p.wins} wins, ${p.losses} losses, ${p.draws} draws</span></div>
       <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" id="olEdit">Edit</button><button class="btn sm ghost" id="olOut">Sign out</button></div></div>
-    <div class="actions" style="margin:4px 0 12px"><button class="btn gold" id="olRealm">Enter the online realm</button></div>
+    <div class="actions" style="margin:4px 0 12px"><button class="btn gold" id="olRealm">Enter your online world</button></div>
     <p class="mute olp">Time for each player</p>
     <div class="seg" id="olT">${TIMES.map(t => `<button data-v="${t}" aria-pressed="${t === pick.minutes}">${t} min</button>`).join('')}</div>
     <div id="olInc"></div>
@@ -1381,7 +1721,7 @@ async function openOnlineLobby() {
   const seg = (id, key, num) => box.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => { pick[key] = num ? +b.dataset.v : b.dataset.v; box.querySelectorAll(`#${id} button`).forEach(x => x.setAttribute('aria-pressed', x === b)); });
   seg('olT', 'minutes', true); seg('olC', 'colour'); seg('olB', 'theme');
   $('#olEdit').onclick = () => openProfileEdit();
-  $('#olRealm').onclick = () => { closeModal(); openRealm(); };
+  $('#olRealm').onclick = () => { closeModal(); openWorld(); };
   $('#olOut').onclick = async () => { await O.signOut(); ON.profile = null; closeModal(); toast('Signed out.'); };
   $('#olNew').onclick = async () => {
     err(''); $('#olNew').disabled = true;
@@ -1539,11 +1879,15 @@ function startSocial(u) {
   if (ON.social) { clearInterval(ON.social.timer); ON.social.unsub?.(); ON.social = null; }
   ON.incoming = []; renderIncoming();
   if (!u) return;
+  O.startPresence(WORLD.on ? WORLD.id : ''); // live presence (Realtime Database), when it exists
   const touch = () => { if (document.visibilityState === 'visible') O.touchRealm().catch(() => {}); };
   touch();
   ON.social = { timer: setInterval(touch, 60000), unsub: O.watchIncoming(onIncoming) };
 }
-document.addEventListener('visibilitychange', () => { if (ON.social && document.visibilityState === 'visible') O.touchRealm().catch(() => {}); });
+document.addEventListener('visibilitychange', () => {
+  if (ON.social && document.visibilityState === 'visible') O.touchRealm().catch(() => {});
+  if (!B) O.setPresence({ activity: document.visibilityState === 'hidden' ? 'away' : 'available' });
+});
 
 async function doJoin(code) {
   onlineBusy(t('joining'));
@@ -1553,7 +1897,7 @@ async function doJoin(code) {
 }
 
 function startOnlineBattle(code) {
-  if (REALM.on) leaveRealm({ quiet: true });
+  O.setPresence({ activity: 'battle' });
   B = {
     online: { id: code, g: null, unsub: null, first: true, lastAt: null, turnStart: performance.now(), flagTry: 0, sending: false, illegal: false },
     ch: null, practice: null, me: 'w', ai: 'b', oppId: 'online', role: 'online', theme: 'mountains', title: 'Online battle', rating: 1200,
@@ -1566,7 +1910,8 @@ function startOnlineBattle(code) {
 
 function leaveOnline(msg) {
   B?.online?.unsub?.(); B = null;
-  W.showMap(); mode(S ? 'map' : 'intro'); if (!S) showIntro(); else refresh();
+  O.setPresence({ activity: 'available' });
+  W.showMap(); mode(S || WORLD.on ? 'map' : 'intro'); if (!S && !WORLD.on) showIntro(); else refresh();
   if (msg) onlineNote('Play online', msg);
 }
 
@@ -1716,6 +2061,16 @@ function onlineClockTick() {
   O.endGame(L.g, canMate(B.game.st.b, winner) ? winner : 'draw', 'time').catch(() => {});
 }
 
+// What a world battle's result does to the forts, for the result screen (the server applies it: worlds-api.js).
+function worldStakesLine(g) {
+  const name = id => WORLD.forts[id]?.name || id, me = O.uid(), r = g.result;
+  if (r === 'void') return 'No fort changes hands.';
+  if (r === 'draw') return 'A draw: no fort changes hands.';
+  const winner = r === 'w' ? g.white : g.black, atkWon = winner === g.attacker;
+  if (g.guard) return atkWon ? `${name(g.target)} is yours.` : `You keep ${name(g.from)}; the guards hold ${name(g.target)} for now.`;
+  if (atkWon) return g.attacker === me ? `${name(g.target)} is yours.` : `You lost ${name(g.target)}.`;
+  return g.defender === me ? `You held ${name(g.target)} and took ${name(g.from)}.` : `You lost ${name(g.from)}, the fort you committed.`;
+}
 function onlineReason(g, won) {
   if (g.reason === 'time' && g.result === 'draw') return 'time, but the opponent could not checkmate by any series of legal moves';
   if (g.reason === 'illegal move') return won ? 'your opponent’s illegal move' : 'an illegal move: the referee found that a move sent from your side was not legal';
@@ -1727,6 +2082,7 @@ function onlineReason(g, won) {
 async function finishOnline(g) {
   if (B.over) return;
   B.over = true; B.thinking = false; renderBattle();
+  O.setPresence({ activity: 'available' });
   B.online.unsub?.();
   const side = B.me, r = g.result;
   let title, line, kind = '';
@@ -1736,6 +2092,7 @@ async function finishOnline(g) {
   } else if (r === 'draw') { title = 'Draw'; line = `Drawn by ${onlineReason(g)}.`; }
   else if (r === side) { title = 'You won'; kind = 'win'; line = `Victory by ${onlineReason(g, true)}.`; }
   else { title = 'You lost'; kind = 'loss'; line = `Defeat by ${onlineReason(g, false)}.`; }
+  if (g.world) line += ' ' + worldStakesLine(g);
   if (r !== 'void') {
     try {
       const res = await O.applyResult(g);

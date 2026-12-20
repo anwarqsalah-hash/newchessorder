@@ -6,5 +6,8 @@ export const firebaseConfig = {
   projectId: "ncotestas",
   storageBucket: "ncotestas.firebasestorage.app",
   messagingSenderId: "127758865473",
-  appId: "1:127758865473:web:e1046ae9021424d44c62c0"
+  appId: "1:127758865473:web:e1046ae9021424d44c62c0",
+  // Live presence. The Realtime Database must exist (Firebase console > Build > Realtime Database, europe-west1);
+  // until then the game falls back to the Firestore heartbeat.
+  databaseURL: "https://ncotestas-default-rtdb.europe-west1.firebasedatabase.app"
 };
