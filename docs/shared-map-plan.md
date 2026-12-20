@@ -35,6 +35,8 @@ This replaces the earlier "online realm" plan (one growing map with a fort per p
   settles within 24 hours expires. Nothing is ever taken because someone was offline.
 - **Negotiation inside a challenge.** Either side may offer tribute (paid by the defender, at most half their
   gold) or a truce of 1 to 14 days. Accepting an offer ends the challenge; rejecting returns to the challenge.
+- **Negotiation during the battle.** The same offers can be made from the battle screen while the clocks run. An
+  accepted deal ends the game at once: no fort changes hands and ratings stay as they were.
 - While a challenge is open, both committed forts are locked, so no fort is fought over twice at once. Other
   players keep playing meanwhile.
 

@@ -198,7 +198,8 @@ function createGame(tx, ch, profiles, theme) {
 }
 
 // The defender's and attacker's answers. action: accept | decline | cancel | offer | acceptOffer | rejectOffer |
-// proposeTime | acceptTime | start
+// proposeTime | acceptTime | start. While the battle is being played only offer, acceptOffer and rejectOffer are
+// allowed: an accepted tribute or truce ends the game at once ('void', reason 'settled') and no fort changes hands.
 export const respondToChallenge = onCall(async req => {
   const uid = signedIn(req), { worldId: w, challengeId, action, offer, at } = req.data || {};
   if (!w || !challengeId || !action) fail('invalid-argument', 'Missing challenge or action.');
@@ -213,13 +214,19 @@ export const respondToChallenge = onCall(async req => {
   return db().runTransaction(async tx => {
     const cRef = col(w, 'challenges').doc(challengeId), cS = await tx.get(cRef), ch = cS.data();
     const role = ch.attacker === uid ? 'attacker' : ch.defender === uid ? 'defender' : fail('permission-denied', 'This is not your challenge.');
-    if (!OPEN_STATUSES.includes(ch.status) || ch.status === 'playing') fail('failed-precondition', `This challenge is already ${ch.status}.`);
-    const [tS, fS, aS, dS] = await Promise.all([tx.get(col(w, 'forts').doc(ch.target)), tx.get(col(w, 'forts').doc(ch.from)),
-      tx.get(col(w, 'members').doc(ch.attacker)), tx.get(col(w, 'members').doc(ch.defender))]);
+    const playing = ch.status === 'playing';
+    if (!OPEN_STATUSES.includes(ch.status)) fail('failed-precondition', `This challenge is already ${ch.status}.`);
+    if (playing && !['offer', 'acceptOffer', 'rejectOffer'].includes(action)) fail('failed-precondition', 'The battle has already started.');
+    const [tS, fS, aS, dS, gS] = await Promise.all([tx.get(col(w, 'forts').doc(ch.target)), tx.get(col(w, 'forts').doc(ch.from)),
+      tx.get(col(w, 'members').doc(ch.attacker)), tx.get(col(w, 'members').doc(ch.defender)),
+      playing && ch.game ? tx.get(db().doc(`games/${ch.game}`)) : Promise.resolve(null)]);
+    if (playing && gS?.get('status') !== 'active') fail('failed-precondition', 'The battle is already over.');
     const hist = (kind, extra = {}) => [...(ch.history || []), { by: uid, kind, at: now(), ...extra }].slice(-30);
     const upd = { updatedAt: FieldValue.serverTimestamp() };
     const close = (status, text) => {
       Object.assign(upd, { status, offer: null });
+      // A deal made during the battle ends the game with no result: ratings and forts stay as they are.
+      if (playing && status === 'settled') tx.update(gS.ref, { status: 'over', result: 'void', reason: 'settled', drawOffer: '', settlement: text || '' });
       if (tS.get('lock') === ch.id) tx.update(tS.ref, { lock: null });
       if (fS.get('lock') === ch.id) tx.update(fS.ref, { lock: null });
       if (text) event(tx, w, status, text, [ch.attacker, ch.defender]);
@@ -250,13 +257,13 @@ export const respondToChallenge = onCall(async req => {
         const problem = W.offerProblem(o, dS.get('gold') || 0);
         if (problem) fail('invalid-argument', problem);
         const clean = o.kind === 'tribute' ? { kind: 'tribute', gold: o.gold } : { kind: 'truce', days: o.days };
-        Object.assign(upd, { status: 'negotiating', offer: { ...clean, by: uid }, history: hist('offer', clean) });
+        Object.assign(upd, { status: playing ? 'playing' : 'negotiating', offer: { ...clean, by: uid }, history: hist('offer', clean) });
         break;
       }
       case 'acceptOffer': case 'rejectOffer': {
         const o = ch.offer;
         if (!o || o.by === uid) fail('failed-precondition', 'There is no offer for you to answer.');
-        if (action === 'rejectOffer') { Object.assign(upd, { status: 'pending', offer: null, history: hist('rejectOffer') }); break; }
+        if (action === 'rejectOffer') { Object.assign(upd, { status: playing ? 'playing' : 'pending', offer: null, history: hist('rejectOffer') }); break; }
         upd.history = hist('acceptOffer', { kind: o.kind });
         if (o.kind === 'tribute') {
           if ((dS.get('gold') || 0) < o.gold) fail('failed-precondition', 'The defender no longer has that much gold.');

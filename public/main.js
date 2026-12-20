@@ -1251,6 +1251,15 @@ function onChallenges(data, first) {
       if (!B) { closeModal(); WORLD.openPanel = null; startOnlineBattle(c.game); }
       continue;
     }
+    if (c.status === 'playing') {
+      // An offer made during the battle shows in the battle's Negotiate box.
+      if (B?.online?.g?.challenge === c.id) {
+        const key = `${c.id}:${(c.history || []).length}`;
+        if (c.offer && c.offer.by !== me && !WORLD.seenCh.has(key)) { WORLD.seenCh.add(key); toast(`${c.names[c.offer.by]} made an offer. See Negotiate.`, 'alert'); }
+        renderOffers();
+      }
+      continue;
+    }
     // Anything in this challenge waiting for my answer: a new challenge, an offer, a proposed time.
     const mine = c.attacker === me || c.defender === me;
     const waiting = mine && ((c.defender === me && c.status === 'pending' && !c.offer) || (c.offer && c.offer.by !== me) || (c.proposedTime && c.proposedTime.by !== me));
@@ -2093,8 +2102,8 @@ async function finishOnline(g) {
   const side = B.me, r = g.result;
   let title, line, kind = '';
   if (r === 'void') {
-    title = 'Game stopped';
-    line = g.reason === 'aborted' ? 'The game was aborted before both players had moved. Ratings are unchanged.' : 'An illegal move was detected and the game was stopped. The referee has not given its verdict yet; the result and ratings will appear under Your games in Play online.';
+    title = g.reason === 'settled' ? 'Battle ended by agreement' : 'Game stopped';
+    line = g.reason === 'settled' ? `${g.settlement || 'The two sides made a deal.'} Ratings are unchanged.` : g.reason === 'aborted' ? 'The game was aborted before both players had moved. Ratings are unchanged.' : 'An illegal move was detected and the game was stopped. The referee has not given its verdict yet; the result and ratings will appear under Your games in Play online.';
   } else if (r === 'draw') { title = 'Draw'; line = `Drawn by ${onlineReason(g)}.`; }
   else if (r === side) { title = 'You won'; kind = 'win'; line = `Victory by ${onlineReason(g, true)}.`; }
   else { title = 'You lost'; kind = 'loss'; line = `Defeat by ${onlineReason(g, false)}.`; }
@@ -2108,13 +2117,53 @@ async function finishOnline(g) {
   showResult(title, line, null, kind);
 }
 
+// A world battle against another player: offers that end the battle with no fort changing hands. The server keeps
+// the offer on the challenge (worlds/{w}/challenges/{id}.offer); accepting ends the game as 'settled'.
+let battleDraft = null;
+function worldBattleOffers(g) {
+  const ch = WORLD.on && WORLD.challenges?.[g.challenge];
+  if (!ch || ch.status !== 'playing' || B.over) return '';
+  const me = O.uid(), defender = ch.defender === me, o = ch.offer, oppName = esc(opp().name), fort = esc(ch.targetName || 'the fort');
+  const maxGold = Math.floor(((WORLD.members[ch.defender]?.gold) || 0) * 0.5);
+  const label = x => x.kind === 'tribute'
+    ? (x.by === ch.defender ? `${x.by === me ? 'You offer' : `${oppName} offers`} ${x.gold} gold` : `${x.by === me ? 'You demand' : `${oppName} demands`} ${x.gold} gold`) + ` to end the battle. ${esc(ch.names?.[ch.defender] || 'The defender')} keeps ${fort}.`
+    : `${x.by === me ? 'You propose' : `${oppName} proposes`} a truce of ${x.days} ${x.days === 1 ? 'day' : 'days'}. The battle ends and nobody's fort changes hands.`;
+  let h = '<div style="margin-top:10px"><b>Negotiate</b></div>';
+  if (o && o.by !== me) h += `<div class="pending">${label(o)}<div class="mute" style="font-size:13px">The clocks keep running.</div><div class="row" style="display:flex"><button class="btn gold sm" id="wnAcc">Accept</button><button class="btn sm" id="wnRej">Reject</button></div></div>`;
+  else if (o) h += `<div class="pending">${label(o)}<div class="mute" style="font-size:13px">Waiting for ${oppName} to answer.</div></div>`;
+  else if (battleDraft) {
+    const d = battleDraft;
+    h += `<div class="seg"><button data-wk="tribute" aria-pressed="${d.kind === 'tribute'}" ${maxGold < 1 ? 'disabled' : ''}>${defender ? 'Offer tribute' : 'Demand tribute'}</button><button data-wk="truce" aria-pressed="${d.kind === 'truce'}">Truce</button></div>
+      ${d.kind === 'tribute' ? `<label style="font-size:14px">Gold (at most ${maxGold}) <input type="number" id="wnGold" min="1" max="${maxGold}" value="${Math.min(d.gold, maxGold) || 1}" style="width:90px"></label>` : `<label style="font-size:14px">Days (1 to 14) <input type="number" id="wnDays" min="1" max="14" value="${d.days}" style="width:70px"></label>`}
+      <div class="row" style="display:flex"><button class="btn gold sm" id="wnSend">Send offer</button><button class="btn sm" id="wnCancel">Cancel</button></div>`;
+  } else h += `<span class="mute" style="font-size:13px">End the battle with a deal: tribute (the defender pays) or a truce. No fort changes hands.</span><div class="row" style="display:flex"><button class="btn sm" id="wnNew">Make an offer</button></div>`;
+  return h;
+}
+function bindWorldBattleOffers(g) {
+  const ch = WORLD.challenges?.[g.challenge]; if (!ch) return;
+  const send = (action, extra) => worldCall(() => O.respondToChallenge(WORLD.id, ch.id, action, extra));
+  $('#wnNew')?.addEventListener('click', () => { battleDraft = { kind: 'tribute', gold: 20, days: 3 }; renderOffers(); });
+  $('#wnCancel')?.addEventListener('click', () => { battleDraft = null; renderOffers(); });
+  document.querySelectorAll('[data-wk]').forEach(b => b.onclick = () => { battleDraft.kind = b.dataset.wk; renderOffers(); });
+  $('#wnGold')?.addEventListener('input', e => { battleDraft.gold = +e.target.value; });
+  $('#wnDays')?.addEventListener('input', e => { battleDraft.days = +e.target.value; });
+  $('#wnSend')?.addEventListener('click', async () => {
+    const d = battleDraft, offer = d.kind === 'tribute' ? { kind: 'tribute', gold: Math.round(d.gold) } : { kind: 'truce', days: Math.round(d.days) };
+    if (await send('offer', { offer })) { battleDraft = null; toast('Offer sent.'); renderOffers(); }
+  });
+  $('#wnAcc')?.addEventListener('click', () => send('acceptOffer'));
+  $('#wnRej')?.addEventListener('click', () => send('rejectOffer').then(r => r && toast('Offer rejected. The battle goes on.')));
+}
+
 function renderOnlineOffers() {
   const box = $('#offerBox'), g = B.online.g;
   let html = '<b>Draw offers</b>';
   if (g?.drawOffer === B.ai && !B.over) html += `<div class="pending">${esc(opp().name)} offers a draw.<div class="mute" style="font-size:13px">Making a move declines it.</div><div class="row" style="display:flex"><button class="btn gold sm" id="dAcc">Accept draw</button><button class="btn sm" id="dDec">Decline</button></div></div>`;
   else if (g?.drawOffer === B.me && !B.over) html += '<div class="pending">You offered a draw. Waiting for an answer.</div>';
   else html += '<span class="mute" style="font-size:14px">Online game. Each move reaches your opponent instantly.</span>';
+  if (g?.world && !g.guard) html += worldBattleOffers(g);
   box.innerHTML = html;
+  if (g?.world && !g.guard) bindWorldBattleOffers(g);
   $('#dAcc')?.addEventListener('click', () => O.endGame(B.online.g, 'draw', 'agreement').catch(e => toast(`Could not accept (${e?.message || e}).`, 'alert')));
   $('#dDec')?.addEventListener('click', () => O.declineDraw(B.online.g).catch(() => {}));
 }

@@ -160,6 +160,34 @@ await t('a draw keeps both forts', async () => {
   assert.equal(doc(`worlds/${w}/challenges/${r.challengeId}`).outcome, 'draw');
 });
 
+await t('negotiation during the battle: offers go back and forth, an accepted tribute ends the game with no fort or rating change', async () => {
+  const r = await call('createChallenge', 'A', { worldId: w, target: 'cedarpass', from: 'frostgate' });
+  const res = await call('respondToChallenge', 'B', { worldId: w, challengeId: r.challengeId, action: 'accept' });
+  const id = r.challengeId, code = res.game, g = doc(`games/${code}`);
+  await move(code, g.white, 'e2e4'); await move(code, g.black, 'e7e5');
+  const ratings = [doc('players/A').rating, doc('players/B').rating], gold = [doc(`worlds/${w}/members/A`).gold, doc(`worlds/${w}/members/B`).gold];
+  // B proposes a truce; A rejects it and the battle goes on.
+  await call('respondToChallenge', 'B', { worldId: w, challengeId: id, action: 'offer', offer: { kind: 'truce', days: 2 } });
+  assert.equal(doc(`worlds/${w}/challenges/${id}`).status, 'playing'); assert.equal(doc(`worlds/${w}/challenges/${id}`).offer.kind, 'truce');
+  await fails(call('respondToChallenge', 'B', { worldId: w, challengeId: id, action: 'acceptOffer' }), /no offer for you/);
+  await call('respondToChallenge', 'A', { worldId: w, challengeId: id, action: 'rejectOffer' });
+  assert.equal(doc(`worlds/${w}/challenges/${id}`).status, 'playing'); assert.equal(doc(`games/${code}`).status, 'active');
+  await fails(call('respondToChallenge', 'A', { worldId: w, challengeId: id, action: 'cancel' }), /already started/);
+  // A demands tribute; B pays it: the game ends as settled.
+  await fails(call('respondToChallenge', 'A', { worldId: w, challengeId: id, action: 'offer', offer: { kind: 'tribute', gold: gold[1] } }), /capped/);
+  await call('respondToChallenge', 'A', { worldId: w, challengeId: id, action: 'offer', offer: { kind: 'tribute', gold: 10 } });
+  await call('respondToChallenge', 'B', { worldId: w, challengeId: id, action: 'acceptOffer' }); await drain();
+  const end = doc(`games/${code}`);
+  assert.equal(end.status, 'over'); assert.equal(end.result, 'void'); assert.equal(end.reason, 'settled'); assert.match(end.settlement, /paid Amira 10 gold/);
+  assert.equal(doc(`worlds/${w}/challenges/${id}`).status, 'settled');
+  assert.equal(fort(w, 'cedarpass').owner, 'B'); assert.equal(fort(w, 'frostgate').owner, 'A');
+  assert.equal(fort(w, 'cedarpass').lock, null); assert.equal(fort(w, 'frostgate').lock, null);
+  assert.equal(doc(`worlds/${w}/members/A`).gold, gold[0] + 10); assert.equal(doc(`worlds/${w}/members/B`).gold, gold[1] - 10);
+  assert.deepEqual([doc('players/A').rating, doc('players/B').rating], ratings, 'ratings unchanged');
+  // Nothing more can be offered once the battle is over.
+  await fails(call('respondToChallenge', 'A', { worldId: w, challengeId: id, action: 'offer', offer: { kind: 'tribute', gold: 5 } }), /already settled/);
+});
+
 await t('resigning loses the battle (and the committed fort)', async () => {
   const r = await call('createChallenge', 'B', { worldId: w, target: 'frostgate', from: 'cedarpass' });
   const res = await call('respondToChallenge', 'A', { worldId: w, challengeId: r.challengeId, action: 'accept' });
