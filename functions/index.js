@@ -5,6 +5,8 @@
 //           the result and the rating change for both players, once, on the server.
 //  sweep    runs every 10 minutes. It ends abandoned games whose clock has run out, expires challenges nobody
 //           answered within 15 minutes, and deletes games that nobody joined within two days.
+//  joinRealm  called by a signed-in player to take their place in the online realm (realmForts): the first call
+//           creates the realm's computer forts, and each player gets one new home fort in their homeland.
 //
 // The security rules (firestore.rules) still check turns, clocks and who may end a game. The server's writes
 // are not limited by those rules, so every write here is careful to change only what it must.
@@ -14,7 +16,9 @@ import { logger } from 'firebase-functions';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onDocumentUpdatedWithAuthContext } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
+import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { judge, flagged, flagVerdict, ratingDelta, outcomeOf, sideOf } from './referee.js';
+import { seedForts, planJoin } from './realm.js';
 
 initializeApp();
 const db = getFirestore();
@@ -126,4 +130,36 @@ export const sweep = onSchedule({ schedule: 'every 10 minutes', timeZone: 'Etc/U
       try { await d.ref.delete({ lastUpdateTime: d.updateTime }); } catch { /* joined meanwhile */ }
     }
   }
+});
+
+// ---------------- the online realm ----------------
+// realmForts/{id} holds every fort of the shared map and realmMeta/world its counters. Browsers may only read them
+// (firestore.rules); every change is made here, in one transaction, so two players joining at once cannot collide.
+export const joinRealm = onCall(async request => {
+  const uid = request.auth?.uid;
+  if (!uid) throw new HttpsError('unauthenticated', 'Sign in to join the online realm.');
+  const metaRef = db.doc('realmMeta/world'), realmRef = db.doc(`realms/${uid}`), fortsCol = db.collection('realmForts');
+  return db.runTransaction(async tx => {
+    const [meta, realm, fortSnap] = await Promise.all([tx.get(metaRef), tx.get(realmRef), tx.get(fortsCol)]);
+    if (!realm.exists) throw new HttpsError('failed-precondition', 'Create your profile and choose a homeland first.');
+    let forts = {};
+    if (!meta.exists) { forts = seedForts(); for (const f of Object.values(forts)) tx.set(fortsCol.doc(f.id), f); }
+    else for (const d of fortSnap.docs) forts[d.id] = d.data();
+    const mine = Object.values(forts).find(f => f.owner === uid);
+    if (mine) return { fortId: mine.id, joined: false };
+    let plan;
+    try { plan = planJoin({ forts, meta: meta.exists ? meta.data() : {} }, { uid, homeland: realm.get('homeland') }); }
+    catch (e) {
+      if (e.message === 'region-full') throw new HttpsError('resource-exhausted', 'Your homeland has no free ground left in the realm.');
+      throw e;
+    }
+    for (const [id, f] of Object.entries(plan.forts)) tx.set(fortsCol.doc(id), f);
+    tx.set(metaRef, { ...plan.meta, updatedAt: FieldValue.serverTimestamp() });
+    tx.set(db.collection('realmEvents').doc(), {
+      type: 'joined', uid, fort: plan.fortId, text: `${realm.get('name')} raised a banner over ${plan.forts[plan.fortId].name}.`,
+      at: FieldValue.serverTimestamp(),
+    });
+    logger.info('a player joined the realm', { uid, fort: plan.fortId });
+    return { fortId: plan.fortId, joined: true };
+  });
 });

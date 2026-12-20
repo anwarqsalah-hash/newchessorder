@@ -226,5 +226,21 @@ service cloud.firestore {
       allow update: if signedIn() && (joining() || moving() || offering() || ending());
       allow delete: if signedIn() && resource.data.createdBy == me() && resource.data.status == 'waiting';
     }
+
+    // ---------------- the online realm: one shared map of forts ----------------
+    // Anyone may look at the realm. Only the server functions (functions/index.js) change it, so no browser can
+    // move a fort, add one or rewrite who owns what.
+    match /realmForts/{fid} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /realmMeta/{doc} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /realmEvents/{eid} {
+      allow read: if true;
+      allow write: if false;
+    }
   }
 }

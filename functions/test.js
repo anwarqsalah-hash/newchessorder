@@ -1,6 +1,7 @@
 // Checks the referee's judgement without Firebase: run `node test.js` inside the functions folder.
 import assert from 'node:assert/strict';
 import { judge, flagged, flagVerdict, ratingDelta, outcomeOf } from './referee.js';
+import { seedForts, planJoin, groundRegion, COMPUTER } from './realm.js';
 
 const game = (moves, extra = {}) => ({ status: 'active', moves, turn: moves.length % 2 ? 'b' : 'w', result: '', reason: '',
   white: 'W', black: 'B', ratings: { w: 1200, b: 1200 }, clocks: { w: 300000, b: 300000 }, ...extra });
@@ -32,4 +33,46 @@ t('ratings match the browser formula', () => {
   assert.equal(ratingDelta(g, 'w', 'w'), 8); assert.equal(ratingDelta(g, 'b', 'w'), -8);
   assert.equal(outcomeOf('void', 'w'), null); assert.equal(outcomeOf('draw', 'b'), 'draw');
 });
-console.log(`\nAll ${n} referee checks passed.`);
+// ---------------- the online realm ----------------
+const realmAfter = joins => {
+  let state = { forts: seedForts(), meta: {} };
+  const regions = ['mountains', 'seaside', 'desert'];
+  for (let i = 0; i < joins; i++) {
+    const plan = planJoin(state, { uid: 'u' + i, homeland: regions[i % 3] });
+    state = { forts: { ...state.forts, ...plan.forts }, meta: plan.meta };
+  }
+  return state;
+};
+t('the realm starts with 18 computer forts, all linked', () => {
+  const f = Object.values(seedForts());
+  assert.equal(f.length, 18); assert.ok(f.every(x => x.owner === COMPUTER && x.neighbors.length >= 2));
+});
+t('joining gives one home fort in the homeland, next to other forts', () => {
+  const s = realmAfter(0), plan = planJoin(s, { uid: 'a', homeland: 'seaside' }), f = plan.forts[plan.fortId];
+  assert.equal(f.owner, 'a'); assert.equal(f.home, true); assert.equal(f.region, 'seaside'); assert.equal(groundRegion(f.x, f.z), 'seaside');
+  assert.ok(f.neighbors.length >= 2); assert.ok(f.neighbors.every(n => plan.forts[n].neighbors.includes(f.id)));
+});
+t('joining twice changes nothing', () => {
+  const s = realmAfter(1); assert.equal(planJoin(s, { uid: 'u0', homeland: 'mountains' }), null);
+});
+t('every second player adds a computer fort', () => {
+  const s = realmAfter(4), f = Object.values(s.forts);
+  assert.equal(f.filter(x => x.owner !== COMPUTER).length, 4); assert.equal(f.filter(x => x.owner === COMPUTER).length, 20);
+});
+t('60 players fit, spaced apart, each on their own region\'s ground', () => {
+  const f = Object.values(realmAfter(60).forts);
+  assert.equal(f.length, 18 + 60 + 30);
+  for (const a of f) {
+    assert.equal(a.region, groundRegion(a.x, a.z), `${a.id} on wrong ground`);
+    for (const b of f) if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.z - b.z) >= 7 - 1e-9, `${a.id} too close to ${b.id}`);
+  }
+});
+t('a full region refuses the player and adds no computer fort', () => {
+  let state = { forts: seedForts(), meta: {} }, full = false;
+  for (let i = 0; i < 200 && !full; i++) {
+    try { const p = planJoin(state, { uid: 'm' + i, homeland: 'mountains' }); state = { forts: { ...state.forts, ...p.forts }, meta: p.meta }; }
+    catch (e) { assert.equal(e.message, 'region-full'); full = true; }
+  }
+  assert.ok(full);
+});
+console.log(`\nAll ${n} referee and realm checks passed.`);

@@ -46,10 +46,12 @@ function lum(hex) { const n = parseInt(hex.slice(1), 16); return ((n >> 16) * 0.
 let S = null;      // saved game state
 let B = null;      // live battle
 let introPreview = null;
+// The online realm (the shared map of real players) while it is open; see the "online realm" section below.
+const REALM = { on: false, forts: {}, players: {}, unsubs: [], selected: null, timer: null };
 
 const W = new World3D($('#world'), $('#labels'));
-W.colorFn = id => G.colorFor(S || introPreview, id);
-W.onFortClick = id => { if (document.body.classList.contains('mode-map')) select(id); };
+W.colorFn = id => (REALM.on ? realmColor(id) : G.colorFor(S || introPreview, id));
+W.onFortClick = id => { if (!document.body.classList.contains('mode-map')) return; if (REALM.on) realmSelect(id); else select(id); };
 
 // ---------------- toasts, modal ----------------
 function toast(text, kind = '') {
@@ -314,6 +316,7 @@ function select(id) {
 }
 
 function refresh() {
+  if (REALM.on) return realmRefresh();
   if (!S) return;
   const p = S.player, mine = G.fortsOf(S, 'you');
   $('#stats').innerHTML = `
@@ -1114,6 +1117,141 @@ function chooseFate(ev = {}) {
   box.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { closeModal(); const f = G.playerExile(S, b.dataset.r); W.buildMap(S); refresh(); select(f.id); });
 }
 
+// ---------------- the online realm ----------------
+// One map shared by every registered player (docs/shared-map-plan.md). Each player holds a home fort in their homeland,
+// placed by the server (functions/index.js#joinRealm); the rest are computer forts. Browsers only read the realm.
+// It is drawn with the same World3D map as single-player: W.colorFn and the labels switch to realm data while it is open.
+const COMPUTER_COLOR = '#8a8f96';
+const realmColor = id => (id === 'computer' ? COMPUTER_COLOR : REALM.players[id]?.color || '#9a9a9a');
+const realmOnline = r => (r?.lastSeen?.toMillis?.() || 0) > Date.now() - ONLINE_MS;
+const realmMine = () => Object.values(REALM.forts).filter(f => f.owner === O.uid());
+const realmState = () => {
+  const forts = {};
+  for (const f of Object.values(REALM.forts)) forts[f.id] = { shieldUntil: 0, challenge: null, level: 2, capital: false, ...f, neighbors: (f.neighbors || []).filter(n => REALM.forts[n]) };
+  return { forts, day: 0 };
+};
+
+async function openRealm() {
+  if (!O.configured()) return onlineNote('Online realm', t('notOn'), null, true);
+  onlineBusy('Opening the online realm…');
+  try { await O.init(); await O.authReady(); } catch (e) { return onlineNote('Online realm', t('noConnect', { e: e?.message || e }), null, true); }
+  if (!O.user()) return openSignIn({ title: 'Sign in to enter the online realm', lede: 'The online realm is one map shared by every player. Sign in to take your fort on it.', after: openRealm });
+  try {
+    // Joining needs your registered realm (homeland and banner); a single-player save can register it now.
+    if (!(await O.getRealm())) {
+      if (!S) return onlineNote('Online realm', 'Create your profile and choose a homeland on the first screen, then come back.');
+      await registerRealm({ name: S.player.name, homeland: S.player.homeland, level: S.config.level, emblem: S.player.emblem, color: S.player.color });
+    }
+    const r = await O.joinRealm();
+    closeModal();
+    enterRealm(r.fortId, r.joined);
+  } catch (e) {
+    onlineNote('Online realm', `Could not open the online realm (${e?.message || e}).`);
+  }
+}
+
+function enterRealm(myFort, joined) {
+  if (REALM.on) leaveRealm({ quiet: true });
+  Object.assign(REALM, { on: true, forts: {}, players: {}, selected: myFort || null, focus: myFort || null, joined });
+  W.showMap(); mode('map'); document.body.classList.add('in-realm');
+  W.selectFort(null);
+  REALM.unsubs = [
+    O.watchRealmForts(f => { REALM.forts = f; realmDraw(true); }, e => toast(`The realm could not be loaded (${e?.message || e}).`)),
+    O.watchRealmPlayers(p => { REALM.players = p; realmDraw(false); }, () => {}),
+  ];
+  REALM.timer = setInterval(() => REALM.on && realmRefresh(), 60000); // "online now" fades with time
+  realmRefresh();
+}
+
+function leaveRealm({ quiet = false } = {}) {
+  if (!REALM.on) return;
+  REALM.unsubs.forEach(u => u?.()); REALM.unsubs = []; clearInterval(REALM.timer);
+  REALM.on = false;
+  document.body.classList.remove('in-realm');
+  for (const id of Object.keys(REALM.forts)) if (!S?.forts[id]) W.removeLabel(id);
+  REALM.forts = {};
+  if (quiet) return;
+  if (S) { W.buildMap(S); W.selectFort(selected); refresh(); if (selected) W.flyTo(S.forts[selected]); else { const h = G.homeFortOf(S, 'you'); if (h) W.flyTo(h); } }
+  else showIntro();
+}
+
+// Redraws the map from the realm data. rebuild: the forts themselves changed (not just banners or presence).
+function realmDraw(rebuild) {
+  if (!REALM.on || !Object.keys(REALM.forts).length) return;
+  const st = realmState();
+  if (rebuild) {
+    for (const id of Object.keys(W.labels)) if (!st.forts[id]) W.removeLabel(id);
+    W.buildMap(st);
+  } else W.updateMap(st);
+  if (REALM.focus && st.forts[REALM.focus]) { const f = st.forts[REALM.focus]; REALM.focus = null; W.selectFort(f.id); W.flyTo(f, 44);
+    if (REALM.joined) toast(`You raised your banner over ${f.name}, your home fort in the online realm.`); }
+  realmRefresh();
+}
+
+function realmRefresh() {
+  if (!REALM.on) return;
+  const me = O.uid(), mine = realmMine(), all = Object.values(REALM.forts);
+  const people = new Set(all.filter(f => f.owner !== 'computer').map(f => f.owner));
+  const online = [...people].filter(u => realmOnline(REALM.players[u])).length;
+  $('#stats').innerHTML = `
+    <span class="chip">${ICON.fort}Online realm</span>
+    <span class="chip">${people.size} ${people.size === 1 ? 'player' : 'players'}, ${online} online</span>
+    <span class="chip">${mine.length} ${mine.length === 1 ? 'fort' : 'forts'} yours</span>
+    <span class="chip">${all.filter(f => f.owner === 'computer').length} computer forts</span>`;
+  for (const f of all) {
+    const pl = REALM.players[f.owner], comp = f.owner === 'computer';
+    const dot = !comp && realmOnline(pl) ? '<i class="live" title="Online now"></i>' : '';
+    const tag = comp ? `<i style="background:${COMPUTER_COLOR}"></i>${esc(f.name)}`
+      : `${emb(f.owner, pl?.color || '#9a9a9a', pl?.emblem || 'tower')}<b>${esc(pl?.name || 'A player')}</b>${dot}<span class="sr">, ${esc(f.name)}</span>`;
+    W.setLabel(f.id, tag + (f.capital ? ICON.crown : ''), [f.owner === me ? 'mine' : '', REALM.selected === f.id ? 'sel' : ''].join(' '));
+  }
+  realmInspector();
+  $('#hint').innerHTML = mine.length
+    ? 'This is the <b>online realm</b>, shared by every player. Banners mark players’ forts; grey forts are held by the computer. Battles for forts come next.'
+    : 'You hold no fort in the online realm yet.';
+  $('#dockActs').innerHTML = S ? '<button class="btn" id="dBack">Back to my map</button>' : '<button class="btn" id="dBack">Leave the realm</button>';
+  $('#dBack').onclick = () => leaveRealm();
+}
+
+function realmSelect(id) {
+  REALM.selected = id; W.selectFort(id);
+  if (id && REALM.forts[id]) W.flyTo(REALM.forts[id], Math.min(56, Math.max(38, W.mapCam.position.distanceTo(W.mapCtl.target))));
+  realmRefresh();
+}
+
+function realmInspector() {
+  const el = $('#inspector'), f = REALM.forts[REALM.selected];
+  if (!f) { el.classList.remove('on'); return; }
+  const me = O.uid(), comp = f.owner === 'computer', pl = REALM.players[f.owner], R = G.REGIONS[f.region];
+  const mineIds = new Set(realmMine().map(x => x.id)), borders = !mineIds.has(f.id) && (f.neighbors || []).some(n => mineIds.has(n));
+  const level = pl?.level && G.LEVELS[pl.level] ? I.levelText(pl.level, G.LEVELS[pl.level]).name : '';
+  const owner = comp
+    ? `<div class="owner"><span class="emb" style="background:${COMPUTER_COLOR};color:#fff"><svg viewBox="0 0 24 24">${EMB.tower}</svg></span><div><b>Computer guards</b><span class="mute">Any player may attack them at any time</span></div></div>`
+    : `<div class="owner">${emb(f.owner, pl?.color || '#9a9a9a', pl?.emblem || 'tower')}<div><b>${esc(pl?.name || 'A player')}${f.owner === me ? ' (you)' : ''}</b><span class="mute">${esc([G.REGIONS[pl?.homeland]?.name, level].filter(Boolean).join(', '))}${pl ? ` · <span style="color:${realmOnline(pl) ? 'var(--green)' : 'inherit'}">${seenText(pl)}</span>` : ''}</span></div></div>`;
+  el.innerHTML = `<button class="close" id="iX" aria-label="Close">×</button>
+    <h2>${esc(f.name)}</h2>
+    <div class="sub">${esc(R?.name || f.region)}, ${esc((R?.fort || 'fort').toLowerCase())}</div>
+    <div class="row">${f.home ? `<span class="chip">${ICON.fort}Home fort</span>` : ''}${f.capital ? `<span class="chip">${ICON.crown}Capital</span>` : ''}${comp ? '<span class="chip">Computer fort</span>' : ''}</div>
+    ${owner}
+    <p class="mute">${f.owner === me ? 'Your fort in the online realm. Every player can see it on this map.'
+      : borders ? 'This fort borders your land.' : `Borders ${(f.neighbors || []).length} forts.`}</p>
+    <p class="mute" style="font-size:14px">Battles in the online realm are coming in the next update: you will attack computer forts at any time, and challenge players who are online.</p>`;
+  el.classList.add('on');
+  $('#iX').onclick = () => realmSelect(null);
+}
+
+// The topbar button, added here so an older cached index.html without it still works.
+{
+  const ob = $('#bOnline');
+  if (ob && !$('#bRealm')) {
+    const b = document.createElement('button');
+    b.className = 'btn'; b.id = 'bRealm'; b.title = 'The shared map of every player';
+    b.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 21V10l4-3 4 3 4-3 4 3v11M4 21h16M9 21v-5h6v5M8 7V3l3 2-3 2M16 7V3l3 2-3 2"/></svg><span class="lbl">Online realm</span>`;
+    ob.insertAdjacentElement('beforebegin', b);
+    b.onclick = () => (REALM.on ? leaveRealm() : openRealm());
+  }
+}
+
 // ---------------- online play ----------------
 // Sign-in, player profile, invite by link or code, and live 1v1 battles on the same 3D board.
 // Both browsers check every incoming move with the rules engine; firestore.rules enforces turns, clocks and endings.
@@ -1221,6 +1359,7 @@ async function openOnlineLobby() {
   const box = openModal(`<h2>Play online</h2>
     <div class="owner">${emb('you', p.color, p.emblem)}<div><b>${esc(p.name)}</b><span class="mute" id="olStats">Rating ${p.rating} · ${p.wins} wins, ${p.losses} losses, ${p.draws} draws</span></div>
       <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" id="olEdit">Edit</button><button class="btn sm ghost" id="olOut">Sign out</button></div></div>
+    <div class="actions" style="margin:4px 0 12px"><button class="btn gold" id="olRealm">Enter the online realm</button></div>
     <p class="mute olp">Time for each player</p>
     <div class="seg" id="olT">${TIMES.map(t => `<button data-v="${t}" aria-pressed="${t === pick.minutes}">${t} min</button>`).join('')}</div>
     <div id="olInc"></div>
@@ -1242,6 +1381,7 @@ async function openOnlineLobby() {
   const seg = (id, key, num) => box.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => { pick[key] = num ? +b.dataset.v : b.dataset.v; box.querySelectorAll(`#${id} button`).forEach(x => x.setAttribute('aria-pressed', x === b)); });
   seg('olT', 'minutes', true); seg('olC', 'colour'); seg('olB', 'theme');
   $('#olEdit').onclick = () => openProfileEdit();
+  $('#olRealm').onclick = () => { closeModal(); openRealm(); };
   $('#olOut').onclick = async () => { await O.signOut(); ON.profile = null; closeModal(); toast('Signed out.'); };
   $('#olNew').onclick = async () => {
     err(''); $('#olNew').disabled = true;
@@ -1413,6 +1553,7 @@ async function doJoin(code) {
 }
 
 function startOnlineBattle(code) {
+  if (REALM.on) leaveRealm({ quiet: true });
   B = {
     online: { id: code, g: null, unsub: null, first: true, lastAt: null, turnStart: performance.now(), flagTry: 0, sending: false, illegal: false },
     ch: null, practice: null, me: 'w', ai: 'b', oppId: 'online', role: 'online', theme: 'mountains', title: 'Online battle', rating: 1200,

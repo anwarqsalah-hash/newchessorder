@@ -256,3 +256,27 @@ export async function applyResult(g) {
   await b.commit();
   return { outcome, delta, rating: p.rating + delta };
 }
+
+// ---------- the online realm: realmForts/{id}, one map shared by every player ----------
+// Browsers only read the realm; joining goes through the server function joinRealm (functions/index.js),
+// which places the player's home fort. Its region must match REGION in functions/index.js.
+const FUNCTIONS_REGION = 'me-central1';
+let callables = null;
+async function callable(name) {
+  if (!callables) {
+    const Fn = await import(`${SDK}/firebase-functions.js`);
+    callables = { Fn, fns: Fn.getFunctions(fb.app, FUNCTIONS_REGION) };
+  }
+  return callables.Fn.httpsCallable(callables.fns, name);
+}
+// Takes your place in the realm (a home fort in your homeland) if you have none yet. Returns { fortId, joined }.
+export async function joinRealm() { return (await (await callable('joinRealm'))({})).data; }
+
+// Every fort of the realm, live: cb({ id: fort }).
+export const watchRealmForts = (cb, onErr) => fb.F.onSnapshot(fb.F.collection(fb.db, 'realmForts'), snap => {
+  const forts = {}; snap.forEach(d => { forts[d.id] = { id: d.id, ...d.data() }; }); cb(forts);
+}, onErr);
+// Every registered player's banner and presence, live: cb({ uid: { name, color, emblem, homeland, level, lastSeen } }).
+export const watchRealmPlayers = (cb, onErr) => fb.F.onSnapshot(fb.F.query(fb.F.collection(fb.db, 'realms'), fb.F.limit(500)), snap => {
+  const players = {}; snap.forEach(d => { players[d.id] = { id: d.id, ...d.data() }; }); cb(players);
+}, onErr);
