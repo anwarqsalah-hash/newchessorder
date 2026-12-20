@@ -114,10 +114,13 @@ export const getDatabase = () => ({ ref: p => ({ get: async () => ({ val: () => 
 
 // firebase-functions: the wrappers return the handlers so tests can call them.
 export class HttpsError extends Error { constructor(code, msg) { super(msg); this.code = code; } }
-export const onCall = h => Object.assign(req => h(req), { handler: h });
-export const onSchedule = (o, h) => Object.assign(() => h({}), { handler: h });
-export const onDocumentUpdatedWithAuthContext = (p, h) => Object.assign(e => h(e), { handler: h });
-export const onDocumentCreated = (p, h) => Object.assign(e => h(e), { handler: h });
+// Each function remembers the region it would be deployed to, as firebase-functions decides it at definition time.
+const globalOpts = {};
+const region = o => (o && typeof o === 'object' && o.region) || globalOpts.region || 'us-central1';
+export const onCall = (a, b) => { const h = b || a; return Object.assign(req => h(req), { handler: h, region: region(b ? a : null) }); };
+export const onSchedule = (o, h) => Object.assign(() => h({}), { handler: h, region: region(o) });
+export const onDocumentUpdatedWithAuthContext = (p, h) => Object.assign(e => h(e), { handler: h, region: region(p) });
+export const onDocumentCreated = (p, h) => Object.assign(e => h(e), { handler: h, region: region(p) });
 export const logger = { info() {}, warn() {}, error: (...a) => console.error('  [logger.error]', ...a) };
-export const setGlobalOptions = () => {};
+export const setGlobalOptions = o => { Object.assign(globalOpts, o); };
 export const initializeApp = () => {};

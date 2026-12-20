@@ -56,6 +56,13 @@ async function mate(code, winner) {
 let n = 0;
 const t = async (name, fn) => { await fn(); n++; console.log('ok', name); };
 
+await t('every function is deployed to the region the browsers call (me-central1)', async () => {
+  const { REGION } = await import(pathToFileURL(FN + '/options.js').href);
+  const fns = Object.entries(idx).filter(([, f]) => typeof f === 'function' && f.handler);
+  assert.ok(fns.length >= 10);
+  for (const [name, f] of fns) assert.equal(f.region, REGION, `${name} would deploy to ${f.region}`);
+});
+
 register('A', 'Amira', 'mountains'); register('B', 'Badr', 'mountains'); register('C', 'Carim', 'desert');
 online('A', 'B', 'C');
 let w;

@@ -11,10 +11,10 @@
 //
 // The security rules (firestore.rules) still check turns, clocks and who may end a game. The server's writes
 // are not limited by those rules, so every write here is careful to change only what it must.
+import { REGION } from './options.js'; // first: sets the region for every function (see options.js)
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { logger } from 'firebase-functions';
-import { setGlobalOptions } from 'firebase-functions/v2';
 import { onDocumentUpdatedWithAuthContext, onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
@@ -26,10 +26,6 @@ export { joinWorld, recoverPlayer, createChallenge, respondToChallenge, proposeT
 initializeApp();
 const db = getFirestore();
 
-// Must match the location of your Cloud Firestore database: Firebase console → Firestore Database → the
-// "Location" shown on the Databases tab. "nam5" (United States) → us-central1, "eur3" (Europe) → europe-west1.
-const REGION = 'me-central1';
-setGlobalOptions({ region: REGION, maxInstances: 5 });
 
 const WAITING_MAX_MS = 2 * 24 * 60 * 60 * 1000;
 const CHALLENGE_MAX_MS = 15 * 60 * 1000; // must match CHALLENGE_MINUTES in public/online.js

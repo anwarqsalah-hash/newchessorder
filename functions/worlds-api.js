@@ -12,6 +12,7 @@
 //   players/{uid}.world             the world the player belongs to
 //   games/{code}                    world battles are ordinary online games plus world, challenge, attacker, defender, target, from
 //                                   (and guard: true for a battle against the guards, whose moves the server plays)
+import './options.js'; // first: the functions' region (see options.js)
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getDatabase } from 'firebase-admin/database';
 import { logger } from 'firebase-functions';
