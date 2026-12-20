@@ -941,7 +941,7 @@ function checkEnd() {
 
 // Clocks tick on the render loop.
 W.onFrame = dt => {
-  if (!B || B.over || document.body.className !== 'mode-battle') return;
+  if (!B || B.over || !document.body.classList.contains('mode-battle')) return; // a world battle also has 'in-world'
   if (B.online) return onlineClockTick();
   const t = B.game.st.t;
   B.clocks[t] -= dt * 1000;
@@ -1965,6 +1965,7 @@ function onlineSnapshot(g) {
   const side = O.sideOf(g);
   if (!side) return leaveOnline('You are not one of the two players in this game.');
   const prevOffer = L.g?.drawOffer;
+  learnSkew(g);
   if (L.first) {
     L.first = false;
     B.me = side; B.ai = other(side); B.theme = g.theme;
@@ -1977,15 +1978,23 @@ function onlineSnapshot(g) {
     $('#bTitle').textContent = 'Online battle';
     const at = g.lastMoveAt?.toMillis?.();
     L.lastAt = at;
-    L.turnStart = wallTurnStart(g);
+    // A game opened mid-way catches up with the time that passed; a game that has just begun starts its clock now
+    // (this device's clock error is not known yet, and a fast clock would otherwise cost the first player time).
+    L.turnStart = (g.moves || []).length ? wallTurnStart(g) : performance.now();
     if (g.status === 'active') toast(`You play ${side === 'w' ? 'white' : 'black'} against ${g.names[other(side)]}.`);
   } else {
     L.g = g;
     if (!replayOnline(g, false) && g.status !== 'over') return;
     const at = g.lastMoveAt?.toMillis?.();
-    // A new turn starts at whichever is earlier: when this screen heard about it, or when the server says it began.
-    // The second matters when the phone was in the background and the move arrived late.
-    if (at !== L.lastAt) { L.lastAt = at; L.turnStart = Math.min(performance.now(), wallTurnStart(g)); }
+    // A new turn starts when this screen hears about it. The server's time of the move (through this device's clock,
+    // corrected by its measured lead: wallTurnStart) is used instead only when the page is in the background or the
+    // move evidently arrived more than 3 seconds late; a device clock that is a little fast no longer costs time.
+    // Coming back to the page catches up the same way (visibilitychange).
+    if (at !== L.lastAt) {
+      L.lastAt = at;
+      const now = performance.now(), wall = wallTurnStart(g);
+      L.turnStart = document.visibilityState !== 'visible' || wall < now - 3000 ? Math.min(now, wall) : now;
+    }
   }
   B.clocks = { ...g.clocks };
   B.offerPlies = new Set(g.offerPlies || []);
@@ -2025,11 +2034,21 @@ function onlinePlayerMove(m, asked = false) {
 }
 
 // When the current turn began, on this screen's timer, according to the server's time of the last move
-// and this device's clock.
+// and this device's clock, corrected by how far this device's clock runs ahead of the server's (B.online.skew).
+// Without the correction a device whose clock is fast was charged that difference on every turn.
 function wallTurnStart(g) {
   const at = g.lastMoveAt?.toMillis?.();
   if (!at) return performance.now();
-  return performance.now() - Math.max(0, Math.min(g.clocks[g.turn], Date.now() - at));
+  return performance.now() - Math.max(0, Math.min(g.clocks[g.turn], Date.now() - (B?.online?.skew || 0) - at));
+}
+// Learns the clock difference from this device's own moves: the server stamps a move a little after this device
+// sent it, so (sent - stamped) is the device's lead minus the upload delay. The largest sample is the closest.
+function learnSkew(g) {
+  const L = B.online;
+  if (g.pending || !L.sentAt || (g.moves || []).length !== L.sentPly) return;
+  const at = g.lastMoveAt?.toMillis?.(); if (!at) return;
+  const sample = L.sentAt - at; L.sentAt = null;
+  L.skew = Math.max(L.skew ?? sample, sample);
 }
 
 // Coming back to the tab (for example from WhatsApp) catches the clock up with the time that passed.
@@ -2045,7 +2064,7 @@ function onlineSend(m, end, retry = false) {
   if (!retry) applyMove(m);
   B.clocks[B.me] = left; L.turnStart = performance.now();
   if (!end) { const s = B.game.status(); if (s) end = { result: s.result, reason: s.reason }; }
-  L.sending = true;
+  L.sending = true; L.sentAt = Date.now(); L.sentPly = g.moves.length + 1;
   O.sendMove(g, O.toUci(m), left, end)
     .then(() => { L.sending = false; })
     .catch(e => {

@@ -201,7 +201,9 @@ export async function joinGame(code, profile) {
 }
 
 // Server times not yet confirmed (right after your own write) come through as local estimates.
-export const watchGame = (code, cb, onErr) => fb.F.onSnapshot(gRef(code), s => cb(s.exists() ? { id: s.id, ...s.data({ serverTimestamps: 'estimate' }) } : null), onErr);
+// pending: this device's own write has not reached the server yet (so lastMoveAt is only a local estimate).
+export const watchGame = (code, cb, onErr) => fb.F.onSnapshot(gRef(code), { includeMetadataChanges: true },
+  s => cb(s.exists() ? { id: s.id, ...s.data({ serverTimestamps: 'estimate' }), pending: s.metadata.hasPendingWrites } : null), onErr);
 
 export const sideOf = g => (g.white === uid() ? 'w' : g.black === uid() ? 'b' : null);
 export const toUci = m => 'abcdefgh'[m.from & 7] + ((m.from >> 3) + 1) + 'abcdefgh'[m.to & 7] + ((m.to >> 3) + 1) + (m.promo || '');
