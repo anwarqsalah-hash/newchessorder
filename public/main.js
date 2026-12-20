@@ -1119,7 +1119,10 @@ function chooseFate(ev = {}) {
 }
 
 // ---------------- persistent multiplayer worlds ----------------
-// A shared world of 10 forts (functions/world.js). The server owns every change; this screen shows the world live
+// A world's name from its id: 'mountains-2' → 'Mountains 2' (the first mixed worlds were 'w1', …).
+const worldLabel = id => { const m = /^([a-z]+)-(\d+)$/.exec(id || ''); return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}` : String(id || '').replace(/^w(\d+)$/, 'World $1'); };
+
+// A shared world: one region of 10 forts (functions/world.js). The server owns every change; this screen shows the world live
 // and sends the player's choices to the server functions (online.js). It is drawn with the same World3D map as
 // single player: while WORLD.on, W.colorFn, fort clicks and refresh() switch to world data, and nothing is saved.
 const GUARD = 'guard', GUARD_COLOR = '#8a8f96';
@@ -1213,6 +1216,7 @@ function onWorldData(kind, data, changes) {
     const st = worldState();
     if (!WORLD.built) {
       for (const id of Object.keys(W.labels)) if (!st.forts[id]) W.removeLabel(id); // the single-player map's other forts
+      if (!W.terrain) W.buildTerrain(G.mapForts()); // the ground of all three regions, as in single player
       W.buildMap(st); WORLD.built = true;
     } else W.updateMap(st); // only the forts' colours change
     for (const f of Object.values(data)) {
@@ -1539,7 +1543,7 @@ function openPlayers() {
       return { u, name: m?.name || p.name || 'Player', color: m?.color || p.color || '#9a9a9a', emblem: m?.emblem || p.emblem || 'tower', rating: p.rating ?? m?.rating ?? 1200,
         here: !!m, forts: m ? Object.values(WORLD.forts).filter(f => f.owner === u).length : null, world: p.world, pres: presenceOf(u) };
     }).sort((a, b) => (b.here - a.here) || (b.pres.online - a.pres.online) || (b.forts ?? -1) - (a.forts ?? -1) || a.name.localeCompare(b.name));
-    const row = r => `<button class="prow" data-u="${r.u}">${emb(r.u, r.color, r.emblem)}<span class="pn"><b>${esc(r.name)}${r.u === me ? ' (you)' : ''}</b><span class="mute">${r.here ? `${r.forts} ${r.forts === 1 ? 'fort' : 'forts'}` : r.world ? `In ${esc(r.world.replace(/^w/, 'World '))}` : 'No territory'} · rating ${r.rating}</span></span><span class="ps">${dot(r.u)}<span class="mute">${esc(statusLine(r.u))}</span></span></button>`;
+    const row = r => `<button class="prow" data-u="${r.u}">${emb(r.u, r.color, r.emblem)}<span class="pn"><b>${esc(r.name)}${r.u === me ? ' (you)' : ''}</b><span class="mute">${r.here ? `${r.forts} ${r.forts === 1 ? 'fort' : 'forts'}` : r.world ? `In ${esc(worldLabel(r.world))}` : 'No territory'} · rating ${r.rating}</span></span><span class="ps">${dot(r.u)}<span class="mute">${esc(statusLine(r.u))}</span></span></button>`;
     const box = openModal(`<h2>Players</h2>
       <p class="mute">${rows.filter(r => r.pres.online).length} of ${rows.length} registered players are online${WORLD.presence ? '' : ' (status updates every minute)'}.</p>
       <div class="plist">${rows.map(row).join('')}</div>`, { wide: true, onClose: () => { WORLD.openPanel = null; } });
@@ -1554,7 +1558,7 @@ function openPlayerCard(u) {
   const p = WORLD.players[u] || {}, m = WORLD.members[u], me = O.uid(), forts = Object.values(WORLD.forts).filter(f => f.owner === u);
   const box = openModal(`<div class="owner">${emb(u, m?.color || p.color || '#9a9a9a', m?.emblem || p.emblem || 'tower')}<div><b style="font-size:22px">${esc(m?.name || p.name || 'Player')}</b><span class="mute">${dot(u)} ${esc(statusLine(u))}</span></div></div>
     <p>Rating <b>${p.rating ?? m?.rating ?? 1200}</b> · ${p.wins ?? 0} wins, ${p.losses ?? 0} losses, ${p.draws ?? 0} draws</p>
-    <p class="mute">${m ? `In this world: ${forts.length ? forts.map(f => esc(f.name)).join(', ') : 'no fort'}${m.gold != null && u === me ? ` · ${m.gold} gold` : ''}` : p.world ? `Plays in ${esc(p.world.replace(/^w/, 'World '))}.` : 'Holds no territory yet.'}</p>
+    <p class="mute">${m ? `In this world: ${forts.length ? forts.map(f => esc(f.name)).join(', ') : 'no fort'}${m.gold != null && u === me ? ` · ${m.gold} gold` : ''}` : p.world ? `Plays in ${esc(worldLabel(p.world))}.` : 'Holds no territory yet.'}</p>
     ${u !== me && m ? `<p class="mute">${wAllied(u) ? 'Your ally.' : wTruce(u) ? `Truce until ${esc(fmtWhen(wTruce(u).until))}.` : ''}</p>` : ''}
     <div class="actions" style="flex-wrap:wrap">${forts.length ? '<button class="btn" id="pcFly">Show on map</button>' : ''}${u !== me && m && !wAllied(u) && !wTruce(u) ? '<button class="btn" id="pcTruce">Propose truce</button>' : ''}${u !== me && m && !wAllied(u) ? '<button class="btn" id="pcAlly">Propose alliance</button>' : ''}</div>`);
   $('#pcFly')?.addEventListener('click', () => { closeModal(); worldSelect(forts[0].id); });

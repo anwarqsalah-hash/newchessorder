@@ -1,8 +1,9 @@
 // New Chess Order — persistent multiplayer worlds, as pure logic (no Firebase), tested by `node test.js`.
 //
-// A world is one shared map of exactly 10 forts for up to 10 territory-holding players. Unclaimed forts are neutral
-// and held by AI guards. Each player who joins takes one free neutral fort. A world whose forts are all held (or
-// that has 10 players) is full, and the next player opens a new world; existing worlds are never reset.
+// A world is one region (mountains, seaside or desert) of exactly 10 forts for up to 10 territory-holding players of
+// that homeland. Unclaimed forts are neutral and held by AI guards. Each player who joins takes one free neutral fort
+// in a world of their homeland. A world whose forts are all held (or that has 10 players) is full, and the next player
+// of that homeland opens a new one (Mountains 2, …); existing worlds are never reset.
 //
 // The one rule that matters most: losing the chess game means losing a fort.
 //  - The attacker commits one of their own forts that borders the contested fort.
@@ -25,31 +26,48 @@ export const RULES = {
   maxTributePct: 50,     // a tribute offer may ask at most this share of the defender's gold
 };
 
-// Ten forts on the existing map (same positions and names as public/game.js, so the ground matches each region),
-// three per region plus one, with hand-laid roads so every fort is reachable and none is a dead end.
-// [id, name, region, x, z, capital]
-export const WORLD_FORTS = [
-  ['eaglecrag', 'Eaglecrag', 'mountains', -12, -32, true], ['frostgate', 'Frostgate', 'mountains', 6, -31],
-  ['stonehelm', 'Stonehelm', 'mountains', -4, -18], ['cedarpass', 'Cedar Pass', 'mountains', 14, -18],
-  ['gullreach', 'Gullreach', 'seaside', -25, -24], ['saltwall', 'Saltwall', 'seaside', -35, -7],
-  ['tidekeep', 'Tidekeep', 'seaside', -20, 6, true],
-  ['oasis', 'Oasis Keep', 'desert', 8, 8, true], ['dunewatch', 'Dunewatch', 'desert', -7, 23], ['sunfort', 'Sunfort', 'desert', 24, -3],
-];
-export const WORLD_ROADS = [
-  ['eaglecrag', 'frostgate'], ['eaglecrag', 'stonehelm'], ['eaglecrag', 'gullreach'], ['frostgate', 'cedarpass'],
-  ['stonehelm', 'cedarpass'], ['stonehelm', 'gullreach'], ['stonehelm', 'tidekeep'], ['stonehelm', 'oasis'],
-  ['gullreach', 'saltwall'], ['saltwall', 'tidekeep'], ['tidekeep', 'dunewatch'], ['tidekeep', 'oasis'],
-  ['cedarpass', 'sunfort'], ['oasis', 'sunfort'], ['oasis', 'dunewatch'],
-];
+// Ten forts per region. The first six of each are the single-player forts (same names and positions as public/game.js),
+// the other four stand between them on the same region's ground. Roads are hand-laid so every fort is reachable and
+// none is a dead end. [id, name, x, z, capital]
+export const REGION_NAMES = { mountains: 'Mountains', seaside: 'Seaside', desert: 'Desert' };
+export const REGION_FORTS = {
+  mountains: [['eaglecrag', 'Eaglecrag', -12, -32, true], ['frostgate', 'Frostgate', 6, -31], ['highwatch', 'Highwatch', 23, -34],
+    ['stonehelm', 'Stonehelm', -4, -18], ['cedarpass', 'Cedar Pass', 14, -18], ['ironpeak', 'Ironpeak', 33, -21],
+    ['wolfden', 'Wolfden', -3, -41], ['snowmere', 'Snowmere', 14, -42], ['greyspire', 'Greyspire', 43, -31], ['pinehold', 'Pinehold', 24, -24]],
+  seaside: [['harborlight', 'Harborlight', -44, -22, true], ['saltwall', 'Saltwall', -35, -7], ['coral', 'Coral Bastion', -45, 7],
+    ['gullreach', 'Gullreach', -25, -24], ['anchorhold', 'Anchorhold', -33, 21], ['tidekeep', 'Tidekeep', -20, 6],
+    ['mistcove', 'Mistcove', -36, -34], ['shellford', 'Shellford', -26, -11], ['driftmoor', 'Driftmoor', -46, -8], ['pearlbay', 'Pearl Bay', -22, 24]],
+  desert: [['oasis', 'Oasis Keep', 8, 8, true], ['dunewatch', 'Dunewatch', -7, 23], ['sunfort', 'Sunfort', 24, -3],
+    ['caravanserai', 'Caravanserai', 11, 27], ['mirage', 'Mirage Walls', 41, 4], ['redsand', 'Redsand', 30, 22],
+    ['palmwell', 'Palmwell', -3, 11], ['sandspire', 'Sandspire', 52, 16], ['ambergate', 'Amber Gate', 21, 40], ['saffron', 'Saffron Keep', 20, 13]],
+};
+export const REGION_ROADS = {
+  mountains: [['eaglecrag', 'stonehelm'], ['eaglecrag', 'wolfden'], ['eaglecrag', 'frostgate'], ['frostgate', 'stonehelm'], ['frostgate', 'cedarpass'],
+    ['frostgate', 'wolfden'], ['frostgate', 'snowmere'], ['highwatch', 'snowmere'], ['highwatch', 'pinehold'], ['highwatch', 'greyspire'],
+    ['highwatch', 'ironpeak'], ['cedarpass', 'pinehold'], ['stonehelm', 'cedarpass'], ['ironpeak', 'greyspire'], ['ironpeak', 'pinehold']],
+  seaside: [['harborlight', 'mistcove'], ['harborlight', 'driftmoor'], ['harborlight', 'gullreach'], ['saltwall', 'shellford'], ['saltwall', 'driftmoor'],
+    ['saltwall', 'tidekeep'], ['coral', 'saltwall'], ['coral', 'anchorhold'], ['coral', 'driftmoor'], ['gullreach', 'mistcove'], ['gullreach', 'shellford'],
+    ['anchorhold', 'tidekeep'], ['anchorhold', 'pearlbay'], ['tidekeep', 'shellford'], ['tidekeep', 'pearlbay']],
+  desert: [['oasis', 'palmwell'], ['oasis', 'saffron'], ['oasis', 'sunfort'], ['oasis', 'dunewatch'], ['dunewatch', 'caravanserai'],
+    ['dunewatch', 'palmwell'], ['sunfort', 'mirage'], ['sunfort', 'saffron'], ['caravanserai', 'ambergate'], ['caravanserai', 'saffron'],
+    ['mirage', 'redsand'], ['mirage', 'sandspire'], ['redsand', 'sandspire'], ['redsand', 'ambergate'], ['redsand', 'saffron']],
+};
+export const isRegion = r => Object.hasOwn(REGION_FORTS, r);
 
-export function newWorldForts() {
+// The 10 forts of a new world of `region`, all held by the guards.
+export function newWorldForts(region) {
+  if (!isRegion(region)) throw new Error(`Unknown region ${region}`);
   const forts = {};
-  for (const [id, name, region, x, z, capital = false] of WORLD_FORTS) {
+  for (const [id, name, x, z, capital = false] of REGION_FORTS[region]) {
     forts[id] = { id, name, region, x, z, capital, owner: GUARD, neighbors: [], lock: null, retry: {} };
   }
-  for (const [a, b] of WORLD_ROADS) { forts[a].neighbors.push(b); forts[b].neighbors.push(a); }
+  for (const [a, b] of REGION_ROADS[region]) { forts[a].neighbors.push(b); forts[b].neighbors.push(a); }
   return forts;
 }
+
+// A world's id and name from its region and its number in that region: 'mountains-2', 'Mountains 2'.
+export const worldId = (region, n) => `${region}-${n}`;
+export const worldName = (region, n) => `${REGION_NAMES[region]} ${n}`;
 
 // Every fort can be reached from every other along the roads.
 export function connected(forts) {
@@ -74,8 +92,8 @@ function distanceToPlayers(forts, id) {
   return Infinity;
 }
 
-// The fort a new (or returning) player takes: a free neutral fort that isn't locked in a battle, in their homeland
-// if possible, as far from other players as possible. null when there is none.
+// The fort a new (or returning) player takes: a free neutral fort that isn't locked in a battle, as far from other
+// players as possible (in their homeland first, for older worlds that mix regions). null when there is none.
 export function pickStartFort(forts, homeland) {
   const free = Object.values(forts).filter(f => f.owner === GUARD && !f.lock);
   if (!free.length) return null;

@@ -46,6 +46,9 @@ const FORTS = [
   ['mirage', 'Mirage Walls', 'desert', 41, 4], ['redsand', 'Redsand', 'desert', 30, 22],
 ];
 
+// Every fort's region and position, for drawing the map's ground (also used by online worlds).
+export const mapForts = () => FORTS.map(([id, name, region, x, z]) => ({ id, name, region, x, z }));
+
 export const START_FORT = { mountains: 'cedarpass', seaside: 'tidekeep', desert: 'caravanserai' };
 
 const LORDS = [

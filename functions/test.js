@@ -35,30 +35,36 @@ t('ratings match the browser formula', () => {
   assert.equal(outcomeOf('void', 'w'), null); assert.equal(outcomeOf('draw', 'b'), 'draw');
 });
 // ---------------- multiplayer worlds ----------------
-const world = owners => { const f = W.newWorldForts(); for (const [id, o] of Object.entries(owners)) f[id].owner = o; return f; };
-t('a world has exactly 10 forts, all reachable, each with at least 2 roads, on their own ground', () => {
-  const f = W.newWorldForts(), list = Object.values(f);
-  assert.equal(list.length, 10); assert.ok(W.connected(f));
-  assert.ok(list.every(x => x.neighbors.length >= 2 && x.owner === W.GUARD));
-  assert.ok(list.every(x => groundRegion(x.x, x.z) === x.region));
-  for (const x of list) for (const n of x.neighbors) assert.ok(f[n].neighbors.includes(x.id));
+const world = owners => { const f = W.newWorldForts('mountains'); for (const [id, o] of Object.entries(owners)) f[id].owner = o; return f; };
+t('each region\'s world has exactly 10 forts of that region, all reachable, each with 2+ roads, on their own ground', () => {
+  for (const region of ['mountains', 'seaside', 'desert']) {
+    const f = W.newWorldForts(region), list = Object.values(f);
+    assert.equal(list.length, 10); assert.ok(W.connected(f), region);
+    assert.ok(list.every(x => x.region === region && x.neighbors.length >= 2 && x.owner === W.GUARD), region);
+    assert.ok(list.every(x => groundRegion(x.x, x.z) === region), region);
+    assert.equal(list.filter(x => x.capital).length, 1);
+    for (const x of list) for (const n of x.neighbors) assert.ok(f[n].neighbors.includes(x.id));
+    for (const x of list) for (const y of list) if (x !== y) assert.ok(Math.hypot(x.x - y.x, x.z - y.z) >= 9, `${x.id} too close to ${y.id}`);
+  }
+  assert.equal(W.worldId('seaside', 2), 'seaside-2'); assert.equal(W.worldName('seaside', 2), 'Seaside 2');
+  assert.throws(() => W.newWorldForts('moon'));
 });
-t('new players take a free fort in their homeland, away from other players', () => {
-  const f = W.newWorldForts();
-  const a = W.pickStartFort(f, 'desert'); assert.equal(f[a].region, 'desert'); f[a].owner = 'a';
-  const b = W.pickStartFort(f, 'desert'); assert.equal(f[b].region, 'desert'); assert.ok(!f[a].neighbors.includes(b));
+t('new players take a free fort away from other players', () => {
+  const f = W.newWorldForts('desert');
+  const a = W.pickStartFort(f, 'desert'); f[a].owner = 'a';
+  const b = W.pickStartFort(f, 'desert'); assert.ok(b !== a && !f[a].neighbors.includes(b));
 });
 t('a world is full when every fort is held or 10 players hold land', () => {
-  const f = W.newWorldForts(); let i = 0;
+  const f = W.newWorldForts('seaside'); let i = 0;
   for (const x of Object.values(f)) { assert.ok(W.hasRoom(f)); x.owner = 'p' + i++; }
   assert.equal(W.hasRoom(f), false);
   const g = world({ eaglecrag: 'a', frostgate: 'a' }); assert.equal(W.hasRoom(g), true);
-  const locked = W.newWorldForts(); Object.values(locked).forEach(x => { x.lock = 'c1'; }); assert.equal(W.hasRoom(locked), false);
+  const locked = W.newWorldForts('desert'); Object.values(locked).forEach(x => { x.lock = 'c1'; }); assert.equal(W.hasRoom(locked), false);
 });
 t('a challenge needs a bordering fort of your own and no treaty', () => {
-  const f = world({ eaglecrag: 'a', frostgate: 'b', sunfort: 'b' }), now = 1e12;
+  const f = world({ eaglecrag: 'a', frostgate: 'b', ironpeak: 'b' }), now = 1e12;
   assert.equal(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', now }), null);
-  assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'sunfort', from: 'eaglecrag', now }), /does not border/);
+  assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'ironpeak', from: 'eaglecrag', now }), /does not border/);
   assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'stonehelm', now }), /fort you hold/);
   assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', alliances: { [W.pairId('a', 'b')]: {} }, now }), /allied/);
   assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', truces: { [W.pairId('b', 'a')]: { until: now + 1 } }, now }), /truce/);
@@ -94,7 +100,7 @@ t('battle outcome reads the attacker from the game', () => {
   assert.equal(W.battleOutcome({ result: 'void', attacker: 'a' }), 'void');
 });
 t('income, offers and the day number', () => {
-  assert.deepEqual(W.dailyIncome(world({ eaglecrag: 'a', frostgate: 'a', sunfort: 'b' })), { a: 40, b: 20 });
+  assert.deepEqual(W.dailyIncome(world({ eaglecrag: 'a', frostgate: 'a', ironpeak: 'b' })), { a: 40, b: 20 });
   assert.equal(W.offerProblem({ kind: 'tribute', gold: 50 }, 100), null);
   assert.match(W.offerProblem({ kind: 'tribute', gold: 51 }, 100), /capped/);
   assert.match(W.offerProblem({ kind: 'truce', days: 30 }, 0), /truce lasts/);

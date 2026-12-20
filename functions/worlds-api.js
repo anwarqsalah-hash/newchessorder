@@ -2,7 +2,8 @@
 // results and the guards' moves). The rules themselves are pure, in world.js.
 //
 // Data (all written only here; browsers may only read, see firestore.rules):
-//   worlds/{w}                      name, seq, open, members, day (server day number), startDay, createdAt
+//   worlds/{w}                      region, name, seq, open, members, day (server day number), startDay, createdAt
+//                                   (id '<region>-<n>'; the first worlds, w1…, mixed regions and are retired)
 //   worlds/{w}/forts/{fortId}       name, region, x, z, capital, neighbors, owner (uid | 'guard'), lock (challenge id), retry {uid: ms}
 //   worlds/{w}/members/{uid}        name, color, emblem, rating, homeland, gold, forts, landless, joinedAt
 //   worlds/{w}/challenges/{id}      attacker, defender, target, from, status, offer, proposedTime, scheduledFor, game, history, outcome
@@ -57,28 +58,48 @@ async function profileOf(uid) {
 const allForts = async (tx, w) => { const s = await tx.get(col(w, 'forts')); const f = {}; s.forEach(d => { f[d.id] = d.data(); }); return f; };
 
 // ---------------- joining ----------------
-// Puts the player in a world: the one they already belong to, else the first world with room, else a new world.
+// Puts the player in a world of their homeland: the one they already belong to, else the first with room, else a new
+// one. A player still in one of the first mixed-region worlds (no region) is moved out of it first.
 export const joinWorld = onCall(async req => { const uid = signedIn(req); return join(uid, await profileOf(uid)); });
 async function join(uid, prof) {
+  const region = W.isRegion(prof.homeland) ? prof.homeland : 'mountains';
   const pRef = db().doc(`players/${uid}`), cur = (await pRef.get()).get('world');
-  if (cur && (await col(cur, 'members').doc(uid).get()).exists) return { worldId: cur, joined: false };
-
-  const open = await db().collection('worlds').where('open', '==', true).get();
+  if (cur && (await col(cur, 'members').doc(uid).get()).exists) {
+    const w = await wref(cur).get();
+    if (w.get('region') === region) return { worldId: cur, joined: false };
+    await leave(uid, prof, cur);
+  }
+  const open = await db().collection('worlds').where('region', '==', region).where('open', '==', true).get();
   for (const d of open.docs.sort((a, b) => a.get('seq') - b.get('seq'))) {
     const fortId = await db().runTransaction(tx => takeFort(tx, d.id, uid, prof, true));
     if (fortId) return { worldId: d.id, fortId, joined: true };
   }
-  // Every world is full: open a new one. The counter makes two players opening worlds at once get different ones.
+  // Every world of this region is full: open a new one. The counter makes two players opening worlds at once get
+  // different ones.
   const worldId = await db().runTransaction(async tx => {
-    const cRef = db().doc('worldMeta/counter'), c = await tx.get(cRef), seq = (c.get('seq') || 0) + 1, id = `w${seq}`;
-    tx.set(cRef, { seq }, { merge: true });
-    tx.set(wref(id), { name: `World ${seq}`, seq, open: true, members: 0, day: W.dayNumber(), startDay: W.dayNumber(), createdAt: FieldValue.serverTimestamp() });
-    for (const f of Object.values(W.newWorldForts())) tx.set(col(id, 'forts').doc(f.id), f);
+    const cRef = db().doc('worldMeta/counter'), c = await tx.get(cRef), seq = (c.get(region) || 0) + 1, id = W.worldId(region, seq);
+    tx.set(cRef, { [region]: seq }, { merge: true });
+    tx.set(wref(id), { region, name: W.worldName(region, seq), seq, open: true, members: 0, day: W.dayNumber(), startDay: W.dayNumber(), createdAt: FieldValue.serverTimestamp() });
+    for (const f of Object.values(W.newWorldForts(region))) tx.set(col(id, 'forts').doc(f.id), f);
     return id;
   });
   const fortId = await db().runTransaction(tx => takeFort(tx, worldId, uid, prof, true));
   if (!fortId) fail('aborted', 'The new world filled up at once. Try again.');
   return { worldId, fortId, joined: true };
+}
+
+// Takes the player out of world w (moving to another world): their forts go back to the guards, except one still
+// locked in an open challenge, which stays theirs until that challenge ends. Account, rating and history stay.
+async function leave(uid, prof, w) {
+  await db().runTransaction(async tx => {
+    const [world, forts, mem] = await Promise.all([tx.get(wref(w)), allForts(tx, w), tx.get(col(w, 'members').doc(uid))]);
+    for (const f of W.fortsOf(forts, uid)) if (!f.lock) { f.owner = W.GUARD; tx.update(col(w, 'forts').doc(f.id), { owner: W.GUARD }); }
+    // A retired mixed-region world takes nobody new; a region's world with a fort freed has room again.
+    if (world.exists) tx.update(wref(w), { members: FieldValue.increment(mem.exists ? -1 : 0), open: !!world.get('region') && W.hasRoom(forts) });
+    if (mem.exists) tx.delete(mem.ref);
+    tx.update(db().doc(`players/${uid}`), { world: FieldValue.delete() });
+    event(tx, w, 'left', `${prof.name} left this world.`, [uid]);
+  });
 }
 
 // Gives the player a free neutral fort in world w (a new member, or a landless one coming back). Returns the fort
@@ -104,18 +125,15 @@ async function takeFort(tx, w, uid, prof, isNew) {
 export const recoverPlayer = onCall(async req => {
   const uid = signedIn(req), prof = await profileOf(uid);
   const cur = (await db().doc(`players/${uid}`).get()).get('world');
+  // A player whose world is not of their homeland (one of the first mixed worlds) is moved to one that is.
+  if (cur && (await wref(cur).get()).get('region') !== (W.isRegion(prof.homeland) ? prof.homeland : 'mountains')) return join(uid, prof);
   if (cur) {
     const forts = {}; (await col(cur, 'forts').get()).forEach(d => { forts[d.id] = d.data(); });
     if (W.fortsOf(forts, uid).length) return { worldId: cur, joined: false };
     const id = await db().runTransaction(tx => takeFort(tx, cur, uid, prof, false));
     if (id) return { worldId: cur, fortId: id, joined: true };
     // No free fort here: leave this world (the account, rating and history stay) and join another.
-    await db().runTransaction(async tx => {
-      tx.delete(col(cur, 'members').doc(uid));
-      tx.update(wref(cur), { members: FieldValue.increment(-1) });
-      tx.update(db().doc(`players/${uid}`), { world: FieldValue.delete() });
-      event(tx, cur, 'left', `${prof.name} left to seek land in another world.`, [uid]);
-    });
+    await leave(uid, prof, cur);
   }
   return join(uid, prof);
 });

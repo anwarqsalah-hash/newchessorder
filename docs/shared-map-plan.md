@@ -1,16 +1,18 @@
 # Persistent multiplayer worlds
 
 This replaces the earlier "online realm" plan (one growing map with a fort per player). Real players now share
-**worlds of exactly 10 forts**, kept by the server, where every conquest is a real chess game.
+**worlds of one region each, with exactly 10 forts**, kept by the server, where every conquest is a real chess game.
 
 ## Rules
 
-- A world has 10 forts (positions and names from the single-player map, three or four per region) linked by
-  15 roads, so every fort is reachable and none is a dead end. Up to 10 players hold land in a world.
+- A world is one region (Mountains, Seaside or Desert) with 10 forts: the region's six single-player forts plus four
+  more on the same ground, linked by 15 roads, so every fort is reachable and none is a dead end. Players join a world
+  of their homeland; up to 10 hold land in a world.
 - Unclaimed forts are neutral, held by AI **guards** (rating 900). Each new player takes one free neutral fort,
-  in their homeland if possible and as far from other players as possible.
-- A world is full when every fort is held or 10 players hold land. The next player opens a new world; existing
-  worlds are never reset.
+  as far from other players as possible.
+- A world is full when every fort is held or 10 players hold land. The next player of that homeland opens a new
+  world (Mountains 2, …); existing worlds are never reset. The first mixed-region worlds (w1) are retired: a player
+  still in one is moved to their homeland's world, and their forts there go back to the guards.
 - **Losing the chess game loses a fort.** The attacker commits one of their forts bordering the contested fort.
   - Attacker wins: the contested fort is theirs.
   - Defender wins: the attacker's committed fort goes to the defender.
@@ -38,7 +40,7 @@ This replaces the earlier "online realm" plan (one growing map with a fort per p
 
 | Path | Holds |
 |---|---|
-| `worlds/{w}` | name, seq, open, members, day, startDay |
+| `worlds/{w}` | region, name, seq, open, members, day, startDay (id `<region>-<n>`) |
 | `worlds/{w}/forts/{id}` | name, region, x, z, capital, neighbors, owner (uid or `guard`), lock, retry |
 | `worlds/{w}/members/{uid}` | name, color, emblem, rating, homeland, gold, forts, landless |
 | `worlds/{w}/challenges/{id}` | attacker, defender, target, from, status, offer, proposedTime, scheduledFor, game, history, outcome |
