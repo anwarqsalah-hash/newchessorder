@@ -1304,7 +1304,7 @@ function worldRefresh() {
   $('#hint').innerHTML = !WORLD.built ? 'Loading your world…'
     : !mine.length ? 'You hold no fort in this world. Your account, rating and history are kept. <b>Find new land</b> to return.'
     : toAnswer ? `You have <b>${toAnswer}</b> ${toAnswer === 1 ? 'thing' : 'things'} to answer. Open <b>Diplomacy</b>.`
-    : 'Select a fort that borders yours. <b>Losing a battle loses a fort</b>: the one you commit, or the one you defend.';
+    : 'Select any player\'s fort to challenge it, or a guards\' fort next to yours. <b>Losing a battle loses a fort</b>: the one you commit, or the one you defend.';
   $('#dockActs').innerHTML = (mine.length ? '' : '<button class="btn gold" id="dLand">Find new land</button>')
     + `<button class="btn${toAnswer ? ' gold' : ''}" id="dDip">Diplomacy${toAnswer ? ` (${toAnswer})` : ''}</button>`
     + '<button class="btn" id="dPlayers">Players</button><button class="btn" id="dFeed">Activity</button>'
@@ -1323,12 +1323,14 @@ function worldSelect(id) {
 }
 
 const myBorderForts = f => (f.neighbors || []).map(n => WORLD.forts[n]).filter(x => x && x.owner === O.uid());
+// The forts I may attack fort f from: any of mine against a player, only a bordering one against the guards.
+const myAttackForts = f => f.owner === GUARD ? myBorderForts(f) : Object.values(WORLD.forts).filter(x => x.owner === O.uid());
 
 function worldInspector() {
   const el = $('#inspector'), f = WORLD.forts[WORLD.selected];
   if (!f) { el.classList.remove('on'); return; }
   const me = O.uid(), guard = f.owner === GUARD, m = WORLD.members[f.owner], R = G.REGIONS[f.region];
-  const from = myBorderForts(f), lockCh = f.lock && WORLD.challenges[f.lock];
+  const from = myAttackForts(f), lockCh = f.lock && WORLD.challenges[f.lock];
   const owner = guard
     ? `<div class="owner"><span class="emb" style="background:${GUARD_COLOR};color:#fff"><svg viewBox="0 0 24 24">${EMB.tower}</svg></span><div><b>Neutral guards</b><span class="mute">Rating ${900}. Losing to them costs no fort, only a wait.</span></div></div>`
     : `<div class="owner">${emb(f.owner, m?.color || '#9a9a9a', m?.emblem || 'tower')}<div><b>${esc(m?.name || 'A player')}${f.owner === me ? ' (you)' : ''}</b><span class="mute">Rating ${m?.rating ?? '…'} · ${m?.forts ?? '?'} ${m?.forts === 1 ? 'fort' : 'forts'}</span><span class="mute" style="display:block">${dot(f.owner)} ${esc(statusLine(f.owner))}</span></div></div>`;
@@ -1337,7 +1339,7 @@ function worldInspector() {
     !guard && f.owner !== me && wTruce(f.owner) ? `<span class="chip">${ICON.dove}Truce until ${esc(fmtWhen(wTruce(f.owner).until))}</span>` : ''].join('');
   let acts = '', note = '';
   if (f.owner === me) note = from.length ? '' : '';
-  else if (!from.length) note = 'None of your forts borders this one.';
+  else if (!from.length) note = guard ? 'None of your forts borders this one. Attack the guards from a fort next to theirs.' : 'You hold no fort to commit. Find new land first.';
   else if (f.lock) note = 'This fort is already contested.';
   else if (guard) {
     const wait = f.retry?.[me] || 0;
@@ -1376,7 +1378,7 @@ async function worldCall(fn, okText) {
 
 // The battle confirmation: which fort each side risks.
 function confirmChallenge(target) {
-  const f = WORLD.forts[target], from = myBorderForts(f), guard = f.owner === GUARD, opp = wName(f.owner);
+  const f = WORLD.forts[target], from = myAttackForts(f), guard = f.owner === GUARD, opp = wName(f.owner);
   if (!from.length) return;
   let pick = from.find(x => !x.lock)?.id || from[0].id;
   const online = presenceOf(f.owner).online;

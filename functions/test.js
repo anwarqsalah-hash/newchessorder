@@ -66,10 +66,11 @@ t('a world is full when every fort is held', () => {
   const g = world({ eaglecrag: 'a', frostgate: 'a' }); assert.equal(W.hasRoom(g), true);
   const locked = W.newWorldForts(); Object.values(locked).forEach(x => { x.lock = 'c1'; }); assert.equal(W.hasRoom(locked), false);
 });
-t('a challenge needs a bordering fort of your own and no treaty', () => {
+t('a player can be challenged from any fort of yours, the guards only from a bordering one; no treaty', () => {
   const f = world({ eaglecrag: 'a', frostgate: 'b', ironpeak: 'b' }), now = 1e12;
   assert.equal(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', now }), null);
-  assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'ironpeak', from: 'eaglecrag', now }), /does not border/);
+  assert.equal(W.challengeProblem({ forts: f, attacker: 'a', target: 'ironpeak', from: 'eaglecrag', now }), null); // far away, still allowed
+  assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'sandspire', from: 'eaglecrag', now }), /does not border/); // guards
   assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'stonehelm', now }), /fort you hold/);
   assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', alliances: { [W.pairId('a', 'b')]: {} }, now }), /allied/);
   assert.match(W.challengeProblem({ forts: f, attacker: 'a', target: 'frostgate', from: 'eaglecrag', truces: { [W.pairId('b', 'a')]: { until: now + 1 } }, now }), /truce/);

@@ -87,8 +87,12 @@ for (const f of Object.keys(W.newWorldForts())) { const o = fort(w, f).owner; if
 setOwner(w, 'eaglecrag', 'A'); setOwner(w, 'stonehelm', 'A'); setOwner(w, 'frostgate', 'B'); setOwner(w, 'cedarpass', 'B'); setOwner(w, 'ironpeak', 'C');
 const counts = () => ['A', 'B', 'C'].map(u => Object.keys(W.newWorldForts()).filter(f => fort(w, f).owner === u).length).join(',');
 
-await t('a challenge needs a bordering fort; duplicates and a second attacker on the same fort are refused', async () => {
-  await fails(call('createChallenge', 'A', { worldId: w, target: 'cedarpass', from: 'eaglecrag' }), /does not border/);
+await t('players can challenge any player\'s fort, the guards only next door; duplicates and a second attacker are refused', async () => {
+  await fails(call('createChallenge', 'A', { worldId: w, target: 'highwatch', from: 'eaglecrag' }), /does not border/); // guards: roads matter
+  const far = await call('createChallenge', 'A', { worldId: w, target: 'ironpeak', from: 'eaglecrag' }); // C's fort, no road between
+  assert.equal(doc(`worlds/${w}/challenges/${far.challengeId}`).defender, 'C'); assert.equal(fort(w, 'ironpeak').lock, far.challengeId);
+  await call('respondToChallenge', 'A', { worldId: w, challengeId: far.challengeId, action: 'cancel' });
+  assert.equal(fort(w, 'ironpeak').lock, null); assert.equal(fort(w, 'eaglecrag').lock, null);
   const r = await call('createChallenge', 'A', { worldId: w, target: 'frostgate', from: 'eaglecrag' });
   assert.equal(doc(`worlds/${w}/challenges/${r.challengeId}`).status, 'pending');
   assert.equal(fort(w, 'frostgate').lock, r.challengeId); assert.equal(fort(w, 'eaglecrag').lock, r.challengeId);

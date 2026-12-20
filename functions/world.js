@@ -7,7 +7,8 @@
 // (Earlier worlds, retired: 'w1'… with 10 forts of mixed regions, and '<region>-<n>' with one region each.)
 //
 // The one rule that matters most: losing the chess game means losing a fort.
-//  - The attacker commits one of their own forts that borders the contested fort.
+//  - The attacker commits one of their own forts. Any player's fort can be challenged from any fort of the attacker's;
+//    a guard-held fort only from a fort that borders it (that is how a player spreads along the roads).
 //  - Attacker wins: the contested fort passes to the attacker.
 //  - Defender wins: the committed fort passes to the defender.
 //  - Draw (or a void game): nothing changes hands.
@@ -117,12 +118,13 @@ export const activeTruce = (truces, a, b, now) => { const t = truces[pairId(a, b
 export const allied = (alliances, a, b) => !!alliances[pairId(a, b)];
 
 // Can `attacker` challenge fort `target`, committing their fort `from`? Returns null if so, else the reason.
+// Another player's fort may be challenged from any fort; the guards' forts only from a bordering one.
 export function challengeProblem({ forts, attacker, target, from, truces = {}, alliances = {}, now = Date.now() }) {
   const t = forts[target], f = forts[from];
   if (!t) return 'There is no such fort.';
   if (!f || f.owner !== attacker) return 'You must attack from a fort you hold.';
   if (t.owner === attacker) return 'You already hold that fort.';
-  if (!f.neighbors.includes(target)) return `${f.name} does not border ${t.name}.`;
+  if (t.owner === GUARD && !f.neighbors.includes(target)) return `${f.name} does not border ${t.name}. Attack the guards from a fort next to theirs.`;
   if (t.lock) return `${t.name} is already contested in another battle.`;
   if (f.lock) return `${f.name} is already committed to another battle.`;
   if (t.owner === GUARD) {

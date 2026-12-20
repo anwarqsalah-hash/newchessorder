@@ -13,7 +13,9 @@ This replaces the earlier "online realm" plan (one growing map with a fort per p
 - A world is full when every fort is held. The next player opens a new world (World 2, …); existing worlds are
   never reset. Earlier kinds of world (w1 with 10 mixed forts, then one world per region) are retired: a player still
   in one is moved to a current world, and their forts there go back to the guards.
-- **Losing the chess game loses a fort.** The attacker commits one of their forts bordering the contested fort.
+- Any player's fort can be challenged from any fort of the attacker's, wherever it is. A guards' fort can only be
+  attacked from a fort next to it by road, so players spread along the roads.
+- **Losing the chess game loses a fort.** The attacker commits one of their forts.
   - Attacker wins: the contested fort is theirs.
   - Defender wins: the attacker's committed fort goes to the defender.
   - Draw (or an aborted game): nothing changes hands.
